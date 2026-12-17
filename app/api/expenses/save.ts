@@ -1,17 +1,20 @@
-import { eq, isNotNull } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { NeonHttpDatabase } from "drizzle-orm/neon-http";
 import type * as schema from "@/db/schema";
 import { deletedClientIds, expenses, settlements } from "@/db/schema";
-import { clientIdOf, expenseSchema, firstError } from "@/lib/validate";
-import { NAVEEN_MEMBERS, NAVEEN_PER_PERSON, naveenOverCap } from "@/lib/naveen";
-import { formatINR } from "@/lib/format";
+import { clientIdOf, expenseSchemaFor, firstError } from "@/lib/validate";
 import { paiseToDecimal, toPaise } from "@/lib/balances";
-import { insertNaveenWithinCap, type DbLike } from "./naveen-insert";
+import { resolveTrip } from "@/lib/trips";
 
 // No "server-only" imports here, so scripts/test-offline.ts can run this against an in-memory database.
 
 export type Db = NeonHttpDatabase<typeof schema>;
 export type SaveResult = { status: number; body: Record<string, unknown> };
+
+/** The `trip` field of a raw request body (undefined when the body has none). */
+export const tripOf = (raw: unknown): unknown => (raw && typeof raw === "object" ? (raw as { trip?: unknown }).trip : undefined);
+/** Answer for a save that names a trip this person is not on (or no trip, when they are on several). */
+export const BAD_TRIP: SaveResult = { status: 400, body: { error: "Choose a trip first, then try again (reload the app if this keeps happening)", code: "bad_trip" } };
 type Row = typeof expenses.$inferSelect;
 
 /** The five fields that identify an expense, compared after the same normalisation the server applies. */
@@ -46,10 +49,11 @@ const byClientId = async (db: Db, cid: string) => (await db.select().from(expens
  *   1. the client id is looked up BEFORE validation, so a stored entry is always acknowledged;
  *   2. an id deleted after it was saved answers 410, so a late retry can't bring it back; an id that belongs
  *      to a settlement (now or before it was deleted) is refused, so one id is one entry;
- *   3. validation (400 invalid);
+ *   3. the trip: the one named in the body, or the person's only trip (400 bad_trip if they are not on it), then
+ *      validation against that trip's members (400 invalid);
  *   4. a different signed-in person than the one who saved it on the phone answers 409 wrong_user;
- *   5. insert with ON CONFLICT (client_id) DO NOTHING, also inside the Naveen cap statement;
- *   6. nothing inserted: a concurrent copy won (200 with its row) or the Naveen cap was reached (400).
+ *   5. insert with ON CONFLICT (client_id) DO NOTHING;
+ *   6. nothing inserted: a concurrent copy won (200 with its row).
  */
 export async function saveExpense(db: Db, member: { person: string; isAdmin: boolean }, raw: unknown): Promise<SaveResult> {
   const cid = clientIdOf(raw);
@@ -63,7 +67,9 @@ export async function saveExpense(db: Db, member: { person: string; isAdmin: boo
     if (gone || other) return { status: 400, body: { error: "This entry's id is already used by another entry", code: "invalid" } };
   }
 
-  const parsed = expenseSchema.safeParse(raw);
+  const trip = resolveTrip(member.person, tripOf(raw));
+  if (!trip) return BAD_TRIP;
+  const parsed = expenseSchemaFor(trip.members).safeParse(raw);
   if (!parsed.success) return { status: 400, body: { error: firstError(parsed.error), code: "invalid" } };
   const v = parsed.data;
   if (v.asPerson && v.asPerson !== member.person)
@@ -77,35 +83,6 @@ export async function saveExpense(db: Db, member: { person: string; isAdmin: boo
   const amount = paiseToDecimal(paise);
   const clientId = v.clientId ?? null;
 
-  if (v.type === "trip" && v.naveenPayment) {
-    // Cap check + insert in one serialised statement, so concurrent requests can't both pass.
-    const id = await insertNaveenWithinCap(
-      db as unknown as DbLike,
-      {
-        description: v.description,
-        amount,
-        paise,
-        dateTime: v.dateTime,
-        paidBy: v.paidBy,
-        splitAmong: v.splitAmong,
-        naveenPayment: v.naveenPayment,
-        category: v.category,
-        createdBy: member.person,
-        clientId,
-      },
-      NAVEEN_MEMBERS
-    );
-    if (id !== null) {
-      const [row] = await db.select().from(expenses).where(eq(expenses.id, id)).limit(1);
-      return { status: 201, body: row };
-    }
-    if (clientId) {
-      const stored = await byClientId(db, clientId);
-      if (stored) return replay(stored, raw);
-    }
-    return { status: 400, body: { error: await overCapMessage(db, v), code: "naveen_over_cap" } };
-  }
-
   const [row] = await db
     .insert(expenses)
     .values({
@@ -116,10 +93,10 @@ export async function saveExpense(db: Db, member: { person: string; isAdmin: boo
       type: v.type,
       splitAmong: v.type === "trip" ? v.splitAmong : [],
       owedTo: v.type === "personal" ? v.owedTo! : null,
-      naveenPayment: null,
       category: v.category,
       createdBy: member.person,
       clientId,
+      trip: trip.id,
     })
     .onConflictDoNothing({ target: expenses.clientId })
     .returning();
@@ -129,12 +106,4 @@ export async function saveExpense(db: Db, member: { person: string; isAdmin: boo
     if (stored) return replay(stored, raw);
   }
   throw new Error("Expense insert returned no row");
-}
-
-/** Explains a rejected Naveen payment: who would go over and by how much (same maths as the SQL). */
-async function overCapMessage(db: Db, v: Parameters<typeof naveenOverCap>[2]) {
-  const existing = await db.select().from(expenses).where(isNotNull(expenses.naveenPayment));
-  const over = naveenOverCap(NAVEEN_MEMBERS, existing, v);
-  const who = over.length ? `: ${over.map((o) => `${o.person} (+${formatINR(o.over)})`).join(", ")}` : "";
-  return `Naveen's payments would exceed ${formatINR(NAVEEN_PER_PERSON)} per person${who}`;
 }

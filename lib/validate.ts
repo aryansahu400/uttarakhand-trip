@@ -1,15 +1,15 @@
 import { z } from "zod";
-import { PEOPLE } from "./people";
 import { CATEGORY_VALUES } from "./categories";
 import { dayKeyIST } from "./format";
-import { NAVEEN_MEMBERS, isNaveenMember } from "./naveen";
 
 /** Dates must fall in this window (India-time years, inclusive); keeps typos and junk out of the charts. */
 export const MIN_YEAR = 2025;
 export const MAX_YEAR = 2030;
 export const MAX_AMOUNT = 10_000_000;
 
-const person = (label: string) => z.enum(PEOPLE, { error: `${label} must be one of the trip members` });
+/** A name field that only accepts the people on one trip. */
+const personOf = (members: readonly string[]) => (label: string) =>
+  z.enum(members as [string, ...string[]], { error: `${label} must be one of the trip members` });
 
 /**
  * Money in rupees: a real JSON number (no strings, booleans or arrays), at most 2 decimal places,
@@ -70,68 +70,66 @@ const dateTime = z
     { message: `Date must be between ${MIN_YEAR} and ${MAX_YEAR}` }
   );
 
-export const expenseSchema = z
-  .object(
-    {
-      description: z
-        .string({ error: textError("Description") })
-        .trim()
-        .min(1, "Description is required")
-        .max(200, "Description must be at most 200 characters")
-        .refine((s) => !CONTROL_ANY.test(s), { message: "Description contains invalid characters (control characters are not allowed)" }),
-      amount: money("Amount"),
-      dateTime,
-      paidBy: person("Paid by"),
-      type: z.enum(["trip", "personal"], { error: "Type must be trip or personal" }),
-      splitAmong: z
-        .array(person("Everyone in the split"), { error: "Split must be a list of people" })
-        .refine((a) => new Set(a).size === a.length, { message: "Each person can only be in the split once" })
-        .default([]),
-      owedTo: person("Owed by").nullish(),
-      naveenPayment: z.enum(["direct", "indirect"], { error: "Naveen payment must be direct or indirect" }).nullish(),
-      category: z.enum(CATEGORY_VALUES, { error: "Pick a valid category" }).default("other"),
-      clientId,
-      // Who saved it on the phone; the server refuses to file it under a different signed-in person.
-      asPerson: person("Saved by").optional(),
-    },
-    { error: "Request body must be a JSON object" }
-  )
-  .superRefine((v, ctx) => {
-    if (v.naveenPayment && v.type !== "trip")
-      ctx.addIssue({ code: "custom", path: ["naveenPayment"], message: "Naveen payments must be trip expenses" });
-    const outside = v.naveenPayment ? v.splitAmong.filter((p) => !isNaveenMember(p)) : [];
-    if (outside.length)
-      ctx.addIssue({
-        code: "custom",
-        path: ["splitAmong"],
-        message: `Naveen's payments can only be split among the ${NAVEEN_MEMBERS.length} people on his package (not ${outside.join(", ")})`,
-      });
-    if (v.type === "trip" && v.splitAmong.length === 0)
-      ctx.addIssue({ code: "custom", path: ["splitAmong"], message: "Select at least one person" });
-    if (v.type === "personal") {
-      if (!v.owedTo) ctx.addIssue({ code: "custom", path: ["owedTo"], message: "Select who owes" });
-      else if (v.owedTo === v.paidBy) ctx.addIssue({ code: "custom", path: ["owedTo"], message: "Cannot lend to yourself" });
-    }
-  });
+/** An expense on a trip with these members: everyone named in it must be one of them. */
+export const expenseSchemaFor = (members: readonly string[]) => {
+  const person = personOf(members);
+  return z
+    .object(
+      {
+        description: z
+          .string({ error: textError("Description") })
+          .trim()
+          .min(1, "Description is required")
+          .max(200, "Description must be at most 200 characters")
+          .refine((s) => !CONTROL_ANY.test(s), { message: "Description contains invalid characters (control characters are not allowed)" }),
+        amount: money("Amount"),
+        dateTime,
+        paidBy: person("Paid by"),
+        type: z.enum(["trip", "personal"], { error: "Type must be trip or personal" }),
+        splitAmong: z
+          .array(person("Everyone in the split"), { error: "Split must be a list of people" })
+          .refine((a) => new Set(a).size === a.length, { message: "Each person can only be in the split once" })
+          .default([]),
+        owedTo: person("Owed by").nullish(),
+        category: z.enum(CATEGORY_VALUES, { error: "Pick a valid category" }).default("other"),
+        clientId,
+        // Who saved it on the phone; the server refuses to file it under a different signed-in person.
+        asPerson: person("Saved by").optional(),
+      },
+      { error: "Request body must be a JSON object" }
+    )
+    .superRefine((v, ctx) => {
+      if (v.type === "trip" && v.splitAmong.length === 0)
+        ctx.addIssue({ code: "custom", path: ["splitAmong"], message: "Select at least one person" });
+      if (v.type === "personal") {
+        if (!v.owedTo) ctx.addIssue({ code: "custom", path: ["owedTo"], message: "Select who owes" });
+        else if (v.owedTo === v.paidBy) ctx.addIssue({ code: "custom", path: ["owedTo"], message: "Cannot lend to yourself" });
+      }
+    });
+};
 
-export const settlementSchema = z
-  .object(
-    {
-      fromPerson: person("From"),
-      toPerson: person("To"),
-      amount: money("Amount"),
-      note: z
-        .string({ error: "Note must be text" })
-        .trim()
-        .max(200, "Note must be at most 200 characters")
-        .refine((s) => !CONTROL_EXCEPT_WHITESPACE.test(s), { message: "Note contains invalid characters (control characters are not allowed)" })
-        .nullish(),
-      clientId,
-      asPerson: person("Saved by").optional(),
-    },
-    { error: "Request body must be a JSON object" }
-  )
-  .refine((v) => v.fromPerson !== v.toPerson, { message: "From and To must differ", path: ["toPerson"] });
+/** A settlement on a trip with these members: both people must be among them. */
+export const settlementSchemaFor = (members: readonly string[]) => {
+  const person = personOf(members);
+  return z
+    .object(
+      {
+        fromPerson: person("From"),
+        toPerson: person("To"),
+        amount: money("Amount"),
+        note: z
+          .string({ error: "Note must be text" })
+          .trim()
+          .max(200, "Note must be at most 200 characters")
+          .refine((s) => !CONTROL_EXCEPT_WHITESPACE.test(s), { message: "Note contains invalid characters (control characters are not allowed)" })
+          .nullish(),
+        clientId,
+        asPerson: person("Saved by").optional(),
+      },
+      { error: "Request body must be a JSON object" }
+    )
+    .refine((v) => v.fromPerson !== v.toPerson, { message: "From and To must differ", path: ["toPerson"] });
+};
 
 /** Human-readable message for a failed parse: the first issue's message. */
 export function firstError(err: z.ZodError): string {

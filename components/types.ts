@@ -9,7 +9,6 @@ export type Expense = {
   type: "trip" | "personal";
   splitAmong: string[];
   owedTo: string | null;
-  naveenPayment: "direct" | "indirect" | null;
   category: string;
   createdBy: string | null;
   /** The phone's id for this entry (null for entries saved before offline support). */
@@ -75,7 +74,7 @@ async function isMembershipDenied(body: { error?: unknown; code?: unknown } | nu
   if (body?.code === "not_member") return true;
   if (typeof body?.error === "string" && /no longer on the trip list/i.test(body.error)) return true;
   try {
-    const probe = await fetch("/api/settlements", { cache: "no-store" });
+    const probe = await fetch("/api/people", { cache: "no-store" });
     return probe.status === 401 || probe.status === 403;
   } catch {
     return false;

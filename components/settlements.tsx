@@ -2,8 +2,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Loader2, Trash2 } from "lucide-react";
-import { PEOPLE, canDelete } from "@/lib/people";
+import { canDelete } from "@/lib/people";
 import { useMe } from "./me";
+import { useTrip } from "./trip";
 import { computeBalances, settle } from "@/lib/balances";
 import { formatDate, formatINR } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -34,8 +35,10 @@ export function Settlements({
   prefill?: { from: string; to: string; amount: number; key: number } | null;
 }) {
   const me = useMe();
-  const [from, setFrom] = useState<string>(me.person || PEOPLE[0]);
-  const [to, setTo] = useState<string>(PEOPLE.find((p) => p !== me.person) ?? PEOPLE[1]);
+  const trip = useTrip();
+  const members = trip.members;
+  const [from, setFrom] = useState<string>(me.person || members[0]);
+  const [to, setTo] = useState<string>(members.find((p) => p !== me.person) ?? members[1]);
   const [amount, setAmount] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -45,7 +48,7 @@ export function Settlements({
   const { remove, isDeleting, removed } = useRowDelete(deleteUrl, "settlement", onChanged);
 
   const visible = useMemo(() => settlements.filter((s) => !removed.has(s.id)), [settlements, removed]);
-  const pending = useMemo(() => settle(computeBalances([...PEOPLE], expenses, visible).net), [expenses, visible]);
+  const pending = useMemo(() => settle(computeBalances([...members], expenses, visible).net), [members, expenses, visible]);
 
   // A settlement whose answer was lost may still have been recorded. Once the refreshed list shows it, the form
   // is done with it: clear it and say so, so the kept id can't swallow a later identical payment.
@@ -107,7 +110,7 @@ export function Settlements({
       const res = await fetch("/api/settlements", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...details, clientId, asPerson: me.person }),
+        body: JSON.stringify({ ...details, trip: trip.id, clientId, asPerson: me.person }),
       });
       if (!res.ok) {
         // 410: it was recorded earlier and deleted since; a new tap is a new settlement with a new id.
@@ -182,11 +185,11 @@ export function Settlements({
           <form onSubmit={submit} className="grid grid-cols-2 gap-x-3 gap-y-4 lg:grid-cols-5 lg:items-end">
             <div className="min-w-0 space-y-2">
               <Label htmlFor="sf">From (paid)</Label>
-              <Select id="sf" value={from} onChange={(e) => setFrom(e.target.value)}>{PEOPLE.map((p) => <option key={p}>{p}</option>)}</Select>
+              <Select id="sf" value={from} onChange={(e) => setFrom(e.target.value)}>{members.map((p) => <option key={p}>{p}</option>)}</Select>
             </div>
             <div className="min-w-0 space-y-2">
               <Label htmlFor="st">To (received)</Label>
-              <Select id="st" value={to} onChange={(e) => setTo(e.target.value)}>{PEOPLE.map((p) => <option key={p}>{p}</option>)}</Select>
+              <Select id="st" value={to} onChange={(e) => setTo(e.target.value)}>{members.map((p) => <option key={p}>{p}</option>)}</Select>
             </div>
             <div className="min-w-0 space-y-2">
               <Label htmlFor="sa">Amount (₹)</Label>

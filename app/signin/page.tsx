@@ -31,8 +31,8 @@ export default async function SignInPage({
         <div className="relative h-36">
           <MountainBanner className="absolute inset-0 h-full w-full" />
           <div className="relative px-5 pt-5">
-            <h1 className="text-xl font-semibold tracking-tight text-[#0f2238]">Uttarakhand trip</h1>
-            <p className="text-sm text-[#3a4e66]">18 December · {PEOPLE.length} people</p>
+            <h1 className="text-xl font-semibold tracking-tight text-[#0f2238]">Trip expenses</h1>
+            <p className="text-sm text-[#3a4e66]">Split costs and settle up with your group</p>
           </div>
         </div>
         <div className="space-y-4 p-5">

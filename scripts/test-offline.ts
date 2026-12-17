@@ -1,5 +1,7 @@
 /**
  * Offline-mode tests: a save can be retried any number of times and is stored exactly once.
+ * Also the two trips: who is on which, that each save lands on the right trip and only names people on it, and
+ * that the migration (0008) files existing entries under the right trip.
  *
  *   npx tsx scripts/test-offline.ts      (part of npm test)
  *
@@ -11,8 +13,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { sql } from "drizzle-orm";
 import { PEOPLE } from "../lib/people";
-import { NAVEEN_MEMBERS, NAVEEN_PER_PERSON, NAVEEN_TOTAL, isNaveenMember } from "../lib/naveen";
-import { expenseSchema } from "../lib/validate";
+import { TRIPS, companionsOf, resolveTrip, tripInfo, tripTitle, tripsOf } from "../lib/trips";
+import { expenseSchemaFor, settlementSchemaFor } from "../lib/validate";
 import { DraftClientId, savedOnServer } from "../lib/client-id";
 
 let checks = 0;
@@ -28,6 +30,10 @@ const eq = (a: unknown, b: unknown, msg: string) => assert(JSON.stringify(a) ===
 const uuid = () => crypto.randomUUID();
 const ARYAN = { person: "Aryan", isAdmin: true };
 const KRISH = { person: "Krish", isAdmin: false };
+const RIYA = { person: "Riya", isAdmin: false };
+const [T1, T2] = TRIPS;
+
+// Aryan is on both trips, so his saves always name one. The default here is the first trip, split among its seven.
 
 const expense = (over: Record<string, unknown> = {}) => ({
   description: "Dinner",
@@ -35,28 +41,48 @@ const expense = (over: Record<string, unknown> = {}) => ({
   dateTime: "2026-12-18T15:30:00.000Z",
   paidBy: "Aryan",
   type: "trip",
-  splitAmong: [...PEOPLE],
+  splitAmong: [...T1.members],
   owedTo: null,
-  naveenPayment: null,
   category: "food",
+  trip: "t1",
   ...over,
 });
 
-/* ---------------------------------------------------------------- Naveen's package: the original seven only */
+/* ---------------------------------------------------------------- the two trips (lib/trips.ts) */
 {
-  eq([...NAVEEN_MEMBERS], ["Aryan", "Krish", "Tejas", "Anshul", "Shlok", "Sarthak", "Krishnam"], "Naveen's package: the original seven");
-  assert(NAVEEN_MEMBERS.every((p) => (PEOPLE as readonly string[]).includes(p)), "every package member is a trip member");
-  eq(NAVEEN_TOTAL, 147000, "Naveen's package total: 7 × ₹21,000");
-  eq(PEOPLE.filter((p) => !isNaveenMember(p)), ["Riya", "Rashi", "Amisha"], "Riya, Rashi and Amisha are not on the package");
-  const naveen = (splitAmong: string[], paidBy = "Aryan") =>
-    expenseSchema.safeParse({ description: "Naveen advance", amount: 7000, dateTime: "2026-12-18T05:00:00.000Z", paidBy, type: "trip", splitAmong, naveenPayment: "direct" });
-  assert(naveen([...NAVEEN_MEMBERS]).success, "a Naveen payment split among the seven is valid");
-  assert(naveen(["Krish", "Tejas"], "Rashi").success, "anyone may be the payer of a Naveen payment");
-  const withRiya = naveen(["Aryan", "Riya"]);
-  assert(!withRiya.success && /only be split among the 7 people on his package \(not Riya\)/.test(withRiya.error.issues[0].message), "a Naveen split with Riya is refused", withRiya);
-  assert(!naveen([...PEOPLE]).success, "a Naveen split among all 10 is refused");
-  const dinner = expenseSchema.safeParse({ description: "Dinner", amount: 3000, dateTime: "2026-12-18T15:00:00.000Z", paidBy: "Riya", type: "trip", splitAmong: [...PEOPLE] });
-  assert(dinner.success, "an ordinary expense still splits among all 10");
+  eq([...T1.members], ["Aryan", "Krish", "Tejas", "Anshul", "Shlok", "Sarthak", "Krishnam"], "trip 1: Aryan and the six");
+  eq([...T2.members], ["Aryan", "Riya", "Rashi", "Amisha"], "trip 2: Aryan, Riya, Rashi and Amisha");
+  eq([T1.id, T2.id], ["t1", "t2"], "trip ids are the ones stored in the database");
+  eq([...new Set(TRIPS.flatMap((t) => t.members))].sort(), [...PEOPLE].sort(), "everyone is on a trip, and nobody else is");
+  eq(PEOPLE.filter((p) => tripsOf(p).length > 1), ["Aryan"], "only Aryan is on both trips");
+  eq(tripsOf("Krish").map((t) => t.id), ["t1"], "Krish: trip 1 only");
+  eq(tripsOf("Rashi").map((t) => t.id), ["t2"], "Rashi: trip 2 only");
+  eq(tripsOf("Bob"), [], "a stranger is on no trip");
+
+  // No trip named: the only trip of someone on one, nothing for Aryan (he has to choose).
+  eq([resolveTrip("Krish", undefined)?.id, resolveTrip("Riya", null)?.id, resolveTrip("Riya", "")?.id], ["t1", "t2", "t2"], "no trip named: their only trip");
+  eq(resolveTrip("Aryan", undefined), null, "Aryan with no trip named: must choose");
+  eq([resolveTrip("Aryan", "t1")?.id, resolveTrip("Aryan", "t2")?.id], ["t1", "t2"], "Aryan can open either trip");
+  eq([resolveTrip("Krish", "t2"), resolveTrip("Riya", "t1"), resolveTrip("Aryan", "t3"), resolveTrip("Aryan", 1), resolveTrip("Bob", "t1")], [null, null, null, null, null], "a trip you are not on (or unknown) is refused");
+
+  eq(companionsOf("Riya"), ["Aryan", "Riya", "Rashi", "Amisha"], "Riya only sees the people on her trip");
+  eq(companionsOf("Aryan").length, PEOPLE.length, "Aryan sees everyone");
+  eq([tripTitle(T1, "Aryan"), tripTitle(T2, "Aryan"), tripTitle(T2, "Riya")], ["Uttarakhand trip", "Trip with Riya, Rashi & Amisha", "Trip with Aryan, Rashi & Amisha"], "trip titles");
+  eq(tripInfo(T2, "Rashi"), { id: "t2", title: "Trip with Aryan, Riya & Amisha", when: null, members: ["Aryan", "Riya", "Rashi", "Amisha"] }, "tripInfo");
+
+  // Each trip's forms only accept its own people.
+  const body = { description: "Dinner", amount: 3000, dateTime: "2026-12-18T15:00:00.000Z", type: "trip" };
+  assert(expenseSchemaFor(T1.members).safeParse({ ...body, paidBy: "Krish", splitAmong: [...T1.members] }).success, "trip 1: split among its seven");
+  assert(expenseSchemaFor(T2.members).safeParse({ ...body, paidBy: "Riya", splitAmong: [...T2.members] }).success, "trip 2: split among its four");
+  const mixed = expenseSchemaFor(T1.members).safeParse({ ...body, paidBy: "Aryan", splitAmong: ["Aryan", "Riya"] });
+  assert(!mixed.success && /trip members/.test(mixed.error.issues[0].message), "trip 1: Riya can't be in a split", mixed);
+  assert(!expenseSchemaFor(T2.members).safeParse({ ...body, paidBy: "Krish", splitAmong: ["Aryan"] }).success, "trip 2: Krish can't be the payer");
+  assert(!expenseSchemaFor(T2.members).safeParse({ ...body, type: "personal", paidBy: "Aryan", owedTo: "Tejas", splitAmong: [] }).success, "trip 2: can't lend to Tejas");
+  assert(settlementSchemaFor(T2.members).safeParse({ fromPerson: "Amisha", toPerson: "Aryan", amount: 10 }).success, "trip 2: Amisha settles with Aryan");
+  assert(!settlementSchemaFor(T1.members).safeParse({ fromPerson: "Amisha", toPerson: "Aryan", amount: 10 }).success, "trip 1: Amisha can't settle there");
+  // A leftover field from an older page is ignored, not stored.
+  const old = expenseSchemaFor(T1.members).safeParse({ ...body, paidBy: "Aryan", splitAmong: ["Aryan"], naveenPayment: "direct" });
+  assert(old.success && !("naveenPayment" in old.data), "an old page's extra field is dropped", old);
 }
 
 /* ---------------------------------------------------------------- form draft ids (lib/client-id.ts) */
@@ -189,40 +215,90 @@ async function main() {
     eq((await rows()).length, 0, "nothing stored by rejected saves");
   }
 
-  /* ---------------------------------------------------------------- Naveen: a retry at exactly ₹21,000 is not "over the limit" */
+  /* ---------------------------------------------------------------- each save lands on its own trip */
   {
     await reset();
-    const cid = uuid();
-    const pay = (over: Record<string, unknown>) => expense({ description: "Naveen advance", splitAmong: ["Aryan"], naveenPayment: "direct", category: "stay", ...over });
-    const first = await saveExpense(db, ARYAN, pay({ clientId: cid, amount: NAVEEN_PER_PERSON }));
-    eq(first.status, 201, "Naveen ₹21,000 for Aryan: 201");
-    const retry = await saveExpense(db, ARYAN, pay({ clientId: cid, amount: NAVEEN_PER_PERSON }));
-    eq([retry.status, retry.body.id], [200, first.body.id], "Naveen retry at the limit: 200 with the same row");
-    const more = await saveExpense(db, ARYAN, pay({ clientId: uuid(), amount: 0.01 }));
-    eq([more.status, more.body.code], [400, "naveen_over_cap"], "a new ₹0.01 Naveen payment: 400 naveen_over_cap");
-    eq((await rows()).length, 1, "Naveen: one row");
+    const stl = async () => pg.select().from(schema.settlements);
+    // Someone on one trip needs no trip in the body (pages still open on the previous release send none).
+    const k = await saveExpense(db, KRISH, expense({ trip: undefined, paidBy: "Krish" }));
+    eq([k.status, k.body.trip], [201, "t1"], "Krish, no trip named: saved on trip 1");
+    const r = await saveExpense(db, RIYA, expense({ trip: undefined, paidBy: "Riya", splitAmong: [...T2.members] }));
+    eq([r.status, r.body.trip], [201, "t2"], "Riya, no trip named: saved on trip 2");
+    // Aryan is on both, so he has to say which.
+    const none = await saveExpense(db, ARYAN, expense({ trip: undefined }));
+    eq([none.status, none.body.code], [400, "bad_trip"], "Aryan, no trip named: 400 bad_trip");
+    const a2 = await saveExpense(db, ARYAN, expense({ trip: "t2", splitAmong: [...T2.members] }));
+    eq([a2.status, a2.body.trip], [201, "t2"], "Aryan on trip 2: saved there");
+    // A trip you are not on, and people who are not on the trip.
+    const wrong = await saveExpense(db, KRISH, expense({ trip: "t2", paidBy: "Krish" }));
+    eq([wrong.status, wrong.body.code], [400, "bad_trip"], "Krish naming trip 2: 400 bad_trip");
+    const outsider = await saveExpense(db, ARYAN, expense({ trip: "t2" }));
+    eq([outsider.status, outsider.body.code], [400, "invalid"], "trip 2 split among the seven: 400 invalid");
+    const outsider1 = await saveExpense(db, ARYAN, expense({ splitAmong: ["Aryan", "Riya"] }));
+    eq([outsider1.status, outsider1.body.code], [400, "invalid"], "trip 1 split with Riya: 400 invalid");
+    const lend = await saveExpense(db, RIYA, expense({ trip: "t2", type: "personal", paidBy: "Riya", owedTo: "Krish", splitAmong: [] }));
+    eq([lend.status, lend.body.code], [400, "invalid"], "trip 2 lend to Krish: 400 invalid");
+    eq((await rows()).map((x) => x.trip).sort(), ["t1", "t2", "t2"], "three expenses stored: one on trip 1, two on trip 2");
 
-    await reset();
-    const cid2 = uuid();
-    const burst = await Promise.all(Array.from({ length: 10 }, () => saveExpense(db, ARYAN, pay({ clientId: cid2, amount: NAVEEN_PER_PERSON }))));
-    eq(burst.filter((r) => r.status === 201).length, 1, "10 concurrent Naveen copies at the limit: one 201");
-    assert(burst.every((r) => r.status === 201 || r.status === 200), "10 concurrent Naveen copies: never reported as over the limit", burst.map((r) => r.status));
-    eq((await rows()).length, 1, "10 concurrent Naveen copies: one row");
+    const s = (over: Record<string, unknown> = {}) => ({ fromPerson: "Rashi", toPerson: "Aryan", amount: 500, ...over });
+    const s2 = await saveSettlement(db, RIYA, s());
+    eq([s2.status, s2.body.trip], [201, "t2"], "settlement by Riya: trip 2");
+    eq((await saveSettlement(db, ARYAN, s())).body.code, "bad_trip", "settlement by Aryan, no trip named: bad_trip");
+    eq((await saveSettlement(db, ARYAN, s({ trip: "t1" }))).body.code, "invalid", "Rashi can't settle on trip 1");
+    const s1 = await saveSettlement(db, ARYAN, s({ trip: "t1", fromPerson: "Krish" }));
+    eq([s1.status, s1.body.trip], [201, "t1"], "settlement on trip 1");
+    eq((await stl()).map((x) => x.trip).sort(), ["t1", "t2"], "two settlements, one per trip");
+
+    // A retry of an entry already stored is acknowledged whatever trip the retry names.
+    const cid = uuid();
+    const first = await saveExpense(db, ARYAN, expense({ clientId: cid }));
+    const again = await saveExpense(db, ARYAN, expense({ clientId: cid, trip: undefined }));
+    eq([first.status, again.status, again.body.trip], [201, 200, "t1"], "a stored entry is still acknowledged on retry");
   }
 
-  /* ---------------------------------------------------------------- Naveen payments can't include Riya, Rashi or Amisha */
+  /* ---------------------------------------------------------------- migration 0008: old entries go to the right trip */
   {
     await reset();
-    const pay = (over: Record<string, unknown>) => expense({ description: "Naveen", naveenPayment: "direct", category: "stay", amount: 7000, ...over });
-    const bad = await saveExpense(db, ARYAN, pay({ clientId: uuid(), splitAmong: ["Aryan", "Rashi"] }));
-    eq([bad.status, bad.body.code], [400, "invalid"], "Naveen split with Rashi: 400 invalid");
-    const ok = await saveExpense(db, ARYAN, pay({ clientId: uuid(), splitAmong: [...NAVEEN_MEMBERS], paidBy: "Amisha" }));
-    eq(ok.status, 201, "Naveen split among the seven, paid by Amisha: 201");
-    // A retry of an entry already stored is acknowledged even if today's rules would refuse it.
-    const cid = uuid();
-    await pg.insert(schema.expenses).values({ description: "old", amount: "700.00", dateTime: new Date("2026-12-18T05:00:00Z"), paidBy: "Aryan", type: "trip", splitAmong: ["Aryan", "Riya"], naveenPayment: "direct", clientId: cid });
-    const old = await saveExpense(db, ARYAN, pay({ clientId: cid, splitAmong: ["Aryan", "Riya"], description: "old", amount: 700 }));
-    eq(old.status, 200, "a stored entry is still acknowledged on retry");
+    const at = { dateTime: new Date("2026-12-18T05:00:00Z"), amount: "700.00" };
+    // What the table held before there were trips: everything defaults to trip 1.
+    await pg.insert(schema.expenses).values([
+      { ...at, description: "seven", paidBy: "Krish", type: "trip", splitAmong: [...T1.members] },
+      { ...at, description: "aryan only", paidBy: "Aryan", type: "trip", splitAmong: ["Aryan"] },
+      { ...at, description: "four", paidBy: "Aryan", type: "trip", splitAmong: [...T2.members] },
+      { ...at, description: "riya paid for aryan", paidBy: "Riya", type: "trip", splitAmong: ["Aryan"] },
+      { ...at, description: "lend to amisha", paidBy: "Aryan", type: "personal", splitAmong: [], owedTo: "Amisha" },
+      { ...at, description: "lend to tejas", paidBy: "Aryan", type: "personal", splitAmong: [], owedTo: "Tejas" },
+      { ...at, description: "all ten", paidBy: "Aryan", type: "trip", splitAmong: [...PEOPLE] },
+      { ...at, description: "rashi paid for krish", paidBy: "Rashi", type: "trip", splitAmong: ["Krish"] },
+    ]);
+    await pg.insert(schema.settlements).values([
+      { fromPerson: "Krish", toPerson: "Aryan", amount: "100.00" },
+      { fromPerson: "Riya", toPerson: "Aryan", amount: "100.00" },
+      { fromPerson: "Aryan", toPerson: "Amisha", amount: "100.00" },
+      { fromPerson: "Rashi", toPerson: "Tejas", amount: "100.00" },
+    ]);
+    const m = fs.readFileSync(path.join(migrationsFolder, "0008_trips.sql"), "utf8");
+    const run = async () => {
+      for (const stmt of m.split("--> statement-breakpoint")) if (stmt.trim()) await pg.execute(sql.raw(stmt));
+    };
+    const tripsNow = async () => [
+      (await rows()).map((r) => `${r.description}: ${r.trip}`).sort(),
+      (await pg.select().from(schema.settlements)).map((r) => `${r.fromPerson}>${r.toPerson}:${r.trip}`).sort(),
+    ];
+    const want = [
+      [
+        // People from both trips in one entry ("all ten", "rashi paid for krish"): no rule can place it, so it stays.
+        "all ten: t1", "aryan only: t1", "four: t2", "lend to amisha: t2", "lend to tejas: t1", "rashi paid for krish: t1",
+        "riya paid for aryan: t2", "seven: t1",
+      ],
+      ["Aryan>Amisha:t2", "Krish>Aryan:t1", "Rashi>Tejas:t1", "Riya>Aryan:t2"],
+    ];
+    await run();
+    eq(await tripsNow(), want, "0008: entries with only Riya, Rashi or Amisha (and Aryan) move to trip 2");
+    await run();
+    eq(await tripsNow(), want, "0008: a second run changes nothing");
+    const cols = await pg.execute(sql`SELECT table_name, column_name FROM information_schema.columns WHERE column_name IN ('trip', 'naveen_payment') ORDER BY 1, 2`);
+    eq(cols.rows.map((r) => `${r.table_name}.${r.column_name}`), ["expenses.naveen_payment", "expenses.trip", "settlements.trip"], "0008: trip columns exist; the old column is left in place");
   }
 
   /* ---------------------------------------------------------------- one client id, one entry (across kinds) */
@@ -260,7 +336,7 @@ async function main() {
     const changed = await saveSettlement(db, KRISH, s({ clientId: cid, amount: 900 }));
     eq([changed.status, changed.body.conflict, changed.body.amount], [200, true, "500.00"], "settlement changed body: stored row wins");
     eq((await pg.select().from(schema.settlements)).length, 1, "settlement: one row");
-    const wrong = await saveSettlement(db, ARYAN, s({ clientId: uuid(), asPerson: "Krish" }));
+    const wrong = await saveSettlement(db, ARYAN, s({ clientId: uuid(), asPerson: "Krish", trip: "t1" }));
     eq([wrong.status, wrong.body.code], [409, "wrong_user"], "settlement wrong person: 409");
     await deleteWithTombstone(pg, "settlement", first.body.id as number, "Aryan");
     const ghost = await saveSettlement(db, KRISH, s({ clientId: cid }));

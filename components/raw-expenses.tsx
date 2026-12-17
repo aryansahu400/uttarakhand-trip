@@ -1,8 +1,9 @@
 "use client";
 import { useMemo, useState } from "react";
 import { Loader2, Trash2 } from "lucide-react";
-import { PEOPLE, canDelete } from "@/lib/people";
+import { canDelete } from "@/lib/people";
 import { useMe } from "./me";
+import { useTrip } from "./trip";
 import { formatDate, formatINR } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/input";
@@ -17,16 +18,15 @@ import { Chevron, Collapse, ExpenseDetails } from "./expense-details";
 import { categoryOf } from "@/lib/categories";
 
 const uniq = (a: string[]) => [...new Set(a)];
-const splitLabel = (e: Expense) => {
+const splitLabel = (e: Expense, members: readonly string[]) => {
   const s = uniq(e.splitAmong);
-  const left = PEOPLE.filter((p) => !s.includes(p));
-  if (!s.length || !left.length) return "split among everyone"; // an empty list also means everyone
-  // With 10 members, "everyone except Amisha" is shorter than nine names and shows who is left out.
-  if (left.length < s.length && s.every((p) => (PEOPLE as readonly string[]).includes(p)))
-    return `split among everyone except ${left.join(", ")}`;
+  const left = members.filter((p) => !s.includes(p));
+  const onlyMembers = s.every((p) => members.includes(p));
+  if (!s.length || (!left.length && onlyMembers)) return "split among everyone"; // an empty list also means everyone
+  // "everyone except Krishnam" is shorter than six names and shows who is left out.
+  if (left.length < s.length && onlyMembers) return `split among everyone except ${left.join(", ")}`;
   return `split among ${s.join(", ")}`;
 };
-const who = (e: Expense) => (e.type === "personal" ? `${e.paidBy} lent to ${e.owedTo}` : `${e.paidBy} paid · ${splitLabel(e)}`);
 
 // Compact two-line date for the desktop table ("18 Dec" / "9:30 pm"), always in trip time (IST).
 const shortDay = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" });
@@ -36,6 +36,8 @@ const deleteUrl = (id: number) => `/api/expenses/${id}`;
 
 export function RawExpenses({ expenses, onChanged, loading = false }: { expenses: Expense[]; onChanged: Reload; loading?: boolean }) {
   const me = useMe();
+  const { members } = useTrip();
+  const who = (e: Expense) => (e.type === "personal" ? `${e.paidBy} lent to ${e.owedTo}` : `${e.paidBy} paid · ${splitLabel(e, members)}`);
   const [person, setPerson] = useState("");
   const [type, setType] = useState("");
   const [from, setFrom] = useState("");
@@ -56,7 +58,7 @@ export function RawExpenses({ expenses, onChanged, loading = false }: { expenses
     const t = to ? new Date(`${to}T23:59:59.999+05:30`).getTime() : Infinity;
     return expenses
       .filter((e) => !removed.has(e.id))
-      .filter((e) => (!type ? true : type === "naveen" ? !!e.naveenPayment : e.type === type))
+      .filter((e) => !type || e.type === type)
       .filter((e) => !person || e.paidBy === person || e.owedTo === person || e.splitAmong.includes(person))
       .filter((e) => {
         const d = new Date(e.dateTime).getTime();
@@ -89,7 +91,7 @@ export function RawExpenses({ expenses, onChanged, loading = false }: { expenses
             <span className="text-xs text-muted-foreground">Person</span>
             <Select value={person} onChange={(e) => setPerson(e.target.value)}>
               <option value="">All people</option>
-              {PEOPLE.map((p) => <option key={p}>{p}</option>)}
+              {members.map((p) => <option key={p}>{p}</option>)}
             </Select>
           </label>
           <label className="flex min-w-0 flex-col gap-1">
@@ -98,7 +100,6 @@ export function RawExpenses({ expenses, onChanged, loading = false }: { expenses
               <option value="">All types</option>
               <option value="trip">Trip</option>
               <option value="personal">Personal</option>
-              <option value="naveen">Naveen&apos;s payments</option>
             </Select>
           </label>
           {/* Below 360px a half-width date field cannot fit the date plus the 40px clear button. */}
@@ -164,7 +165,6 @@ export function RawExpenses({ expenses, onChanged, loading = false }: { expenses
                         <span>{formatDate(e.dateTime)}</span>
                         <Badge>{e.type === "trip" ? "Trip" : "Personal"}</Badge>
                         {e.type === "trip" && <Badge>{categoryOf(e.category).label}</Badge>}
-                        {e.naveenPayment && <Badge>Naveen · {e.naveenPayment}</Badge>}
                       </div>
                     </div>
                     <Chevron open={open} className="mt-1" />
@@ -235,10 +235,7 @@ export function RawExpenses({ expenses, onChanged, loading = false }: { expenses
                     <div className="mt-0.5 truncate text-xs text-muted-foreground" title={who(e)}>{who(e)}</div>
                   </TD>
                   <TD className="align-top">
-                    <div className="flex flex-wrap gap-1">
-                      <Badge>{e.type === "trip" ? categoryOf(e.category).label : "Personal lend"}</Badge>
-                      {e.naveenPayment && <Badge>Naveen · {e.naveenPayment}</Badge>}
-                    </div>
+                    <Badge>{e.type === "trip" ? categoryOf(e.category).label : "Personal lend"}</Badge>
                   </TD>
                   <TD className="whitespace-nowrap text-right align-top font-medium tabular-nums">{formatINR(Number(e.amount))}</TD>
                   <TD className="py-1.5 text-right align-top">

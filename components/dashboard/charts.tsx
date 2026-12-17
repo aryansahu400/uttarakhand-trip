@@ -392,37 +392,6 @@ function useWidth<T extends HTMLElement>() {
   return [ref, width] as const;
 }
 
-/* ---------- Half-circle gauge ---------- */
-export function Gauge({ value, max, label }: { value: number; max: number; label: string }) {
-  const pct = max > 0 ? Math.min(1, value / max) : 0;
-  return (
-    <div className="relative mx-auto h-[120px] w-[220px]">
-      <ResponsiveContainer width="100%" height={220}>
-        <PieChart>
-          <Pie
-            data={[{ v: pct }, { v: 1 - pct }]}
-            dataKey="v"
-            startAngle={180}
-            endAngle={0}
-            cy={110}
-            innerRadius={78}
-            outerRadius={100}
-            stroke="none"
-            isAnimationActive={false}
-          >
-            <Cell fill={C.blue} />
-            <Cell fill={C.track} />
-          </Pie>
-        </PieChart>
-      </ResponsiveContainer>
-      <div className="absolute inset-x-0 bottom-0 flex flex-col items-center">
-        <span className="text-2xl font-semibold tabular-nums">{Math.round(pct * 100)}%</span>
-        <span className="text-xs text-muted-foreground">{label}</span>
-      </div>
-    </div>
-  );
-}
-
 /* ---------- Money flow (who pays whom) ---------- */
 
 /**

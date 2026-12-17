@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { MembersSkeleton } from "@/components/ui/members-skeleton";
 import { ADMIN_PERSON } from "@/lib/people";
+import { tripTitle, tripsOf } from "@/lib/trips";
 import { Avatar } from "./avatar";
 import { handleApiFailure, isAuthRedirecting } from "./types";
 
@@ -109,9 +110,15 @@ export function MembersManager() {
         return (
           <div key={r.name} className="space-y-2 p-4">
             <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-2 font-medium">
+              <span className="flex min-w-0 items-center gap-2 font-medium">
                 <Avatar name={r.name} src={r.image} size={28} />
-                {r.name}
+                <span className="min-w-0">
+                  {r.name}
+                  {/* Which trip(s) this person is on, named as the admin sees them. */}
+                  <span className="block truncate text-xs font-normal text-muted-foreground">
+                    {tripsOf(r.name).map((t) => tripTitle(t, ADMIN_PERSON)).join(" · ")}
+                  </span>
+                </span>
               </span>
               {r.email || (isAdminRow && adminEmail) ? (
                 <span className="flex items-center gap-1 text-xs text-emerald-700">

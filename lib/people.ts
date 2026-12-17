@@ -1,3 +1,4 @@
+/** Everyone who can sign in, across all trips. Who is on which trip: lib/trips.ts. */
 export const PEOPLE = ["Aryan", "Krish", "Tejas", "Anshul", "Shlok", "Sarthak", "Krishnam", "Riya", "Rashi", "Amisha"] as const;
 
 /** Admin: can delete any entry and manage who can sign in. */

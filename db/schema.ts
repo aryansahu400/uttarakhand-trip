@@ -24,15 +24,14 @@ export const expenses = pgTable(
     type: text("type", { enum: ["trip", "personal"] }).notNull().default("trip"),
     splitAmong: jsonb("split_among").$type<string[]>().notNull().default([]),
     owedTo: text("owed_to"),
-    // Travel agency (Naveen) payment: null = not his payment,
-    // "direct" = paid to him, "indirect" = we paid hotel/petrol etc. on his behalf (adjusted against his dues)
-    naveenPayment: text("naveen_payment", { enum: ["direct", "indirect"] }),
     category: text("category").notNull().default("other"),
     // Trip member who added this entry (only they, or the admin, can delete it)
     createdBy: text("created_by"),
     // Made on the phone when the entry is created and sent with every retry, so a retried save never adds
     // a second row (null for rows saved before offline support).
     clientId: uuid("client_id").unique(),
+    // Which trip this belongs to (an id from lib/trips.ts). Rows from before there were two trips are "t1".
+    trip: text("trip").notNull().default("t1"),
   },
   (t) => ({ dateIdx: index("expenses_date_idx").on(t.dateTime) })
 );
@@ -47,6 +46,8 @@ export const settlements = pgTable("settlements", {
   createdBy: text("created_by"),
   // Same as expenses.clientId: a retried save never records a second settlement.
   clientId: uuid("client_id").unique(),
+  // Same as expenses.trip.
+  trip: text("trip").notNull().default("t1"),
 });
 
 /**

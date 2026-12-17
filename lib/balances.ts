@@ -19,9 +19,10 @@ export type Transfer = { from: string; to: string; amount: number };
  * "units", where 1 paisa = UNITS_PER_PAISA units:
  *
  *   UNITS_PER_PAISA = lcm(1..MAX_SPLIT)   →   P * UNITS_PER_PAISA / n is an integer for every split
- *   size n ≤ MAX_SPLIT, where MAX_SPLIT = PEOPLE.length (10 people → lcm(1..10) = 2520).
+ *   size n ≤ MAX_SPLIT, where MAX_SPLIT = PEOPLE.length (10 people → lcm(1..10) = 2520). Every trip's
+ *   members are some of PEOPLE, so this covers any split on any trip.
  *
- * Validation restricts split names to PEOPLE and removes duplicates, so n ≤ MAX_SPLIT always holds
+ * Validation restricts split names to the trip's members and removes duplicates, so n ≤ MAX_SPLIT always holds
  * for new rows. If an old row somehow has more distinct names (unknown names), the scale becomes
  * lcm(1..maxN) instead (see unitScale), which keeps every share exact. All unit maths uses BigInt so
  * no scale can overflow.
@@ -29,11 +30,10 @@ export type Transfer = { from: string; to: string; amount: number };
  * Rounding to paise happens ONCE, at the end:
  *   - net balances: sum-preserving largest remainder over people (see roundNets), so the rounded nets
  *     sum to exactly 0 and each is within 1 paisa of the exact value — nobody pays systematically more;
- *   - shares / Naveen paid: exact value rounded to the nearest paisa (display only).
- * The Naveen cap SQL (app/api/expenses/naveen-insert.ts) uses the same units formula.
+ *   - shares: exact value rounded to the nearest paisa (display only).
  * ---------------------------------------------------------------------------------------------- */
 
-/** The most people a validated split can have: every trip member. */
+/** The most people a validated split can have (no trip is larger than the whole list of people). */
 export const MAX_SPLIT: number = PEOPLE.length;
 
 /** Rupees (number or a numeric(12,2) string from the DB) -> integer paise. */

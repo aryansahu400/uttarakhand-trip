@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
-import { LogOut, Users } from "lucide-react";
+import { ArrowLeftRight, LogOut, Users } from "lucide-react";
 import { signOutAction } from "@/app/actions";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { cn } from "@/lib/utils";
@@ -9,11 +9,22 @@ import { useMe } from "./me";
 import { Avatar } from "./avatar";
 
 /**
- * Signed-in person + menu (Manage members for the admin, Sign out).
+ * Signed-in person + menu (Switch trip for someone on several trips, Manage members for the admin, Sign out).
  * A disclosure button: closes on an outside tap/click, Escape (focus returns to the chip), focus leaving the
  * chip, and whenever `closeSignal` changes (the app passes the current tab).
  */
-export function UserChip({ className, align = "right", closeSignal }: { className?: string; align?: "left" | "right"; closeSignal?: unknown }) {
+export function UserChip({
+  className,
+  align = "right",
+  closeSignal,
+  switchTrip = false,
+}: {
+  className?: string;
+  align?: "left" | "right";
+  closeSignal?: unknown;
+  /** Show "Switch trip" (back to the trip chooser). */
+  switchTrip?: boolean;
+}) {
   const me = useMe();
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -78,6 +89,11 @@ export function UserChip({ className, align = "right", closeSignal }: { classNam
         )}
       >
         <p className="truncate px-3 pb-1 pt-1.5 text-xs text-muted-foreground">Signed in as {me.person}</p>
+        {switchTrip && (
+          <Link href="/" onClick={() => setOpen(false)} className={item}>
+            <ArrowLeftRight className="h-4 w-4" /> Switch trip
+          </Link>
+        )}
         {me.isAdmin && (
           <Link href="/members" onClick={() => setOpen(false)} className={item}>
             <Users className="h-4 w-4" /> Manage members

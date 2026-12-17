@@ -7,8 +7,8 @@
  * automatically in child processes with TZ=UTC, TZ=America/Los_Angeles and TZ=Pacific/Kiritimati, so
  * an IST machine still catches a local-time regression (N11).
  *
- * Includes seeded fuzz/property tests (set SEED=... to reproduce a different run) and a parity fuzz of
- * the SQL Naveen-cap insert against the JS cap check, on an in-memory PGlite database.
+ * Includes seeded fuzz/property tests (set SEED=... to reproduce a different run) and a check of the
+ * "everyone" migration (0006) on an in-memory PGlite database.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -28,12 +28,12 @@ import {
   unitScale,
   type ExpenseLite,
 } from "../lib/balances";
-import { NAVEEN_PER_PERSON_PAISE, naveenOverCap, naveenShares } from "../lib/naveen";
 import { cell } from "../lib/csv";
 import { PEOPLE, canDelete } from "../lib/people";
 import { formatDate, formatINR, formatINR0, dayKeyIST, dayLabelIST, hourIST } from "../lib/format";
-import { EMPTY_FILTERS, applyFilters, awards, dailySeries, dayKey, kpis, personalSummary, settlementStatus, shareOf, MAX_FILLED_DAYS } from "../lib/analytics";
-import { expenseSchema, firstError, parseId, settlementSchema } from "../lib/validate";
+import * as analytics from "../lib/analytics";
+import { EMPTY_FILTERS, applyFilters, dailySeries, dayKey, MAX_FILLED_DAYS } from "../lib/analytics";
+import { expenseSchemaFor, firstError, parseId, settlementSchemaFor } from "../lib/validate";
 import type { Expense, Settlement } from "../components/types";
 
 /* ---------------------------------------------------------------- tiny test harness */
@@ -72,6 +72,15 @@ const sumP = (m: Record<string, number>) => Object.values(m).reduce((s, v) => s 
 const People = [...PEOPLE];
 /** The original seven members (Riya, Rashi and Amisha joined later): older expenses are split among them. */
 const Seven = People.slice(0, 7);
+// The analytics and the schemas take the open trip's members. These maths tests use one group with all ten in it
+// (the largest group the split maths must stay exact for); the two real trips are covered in test-offline.ts.
+const awards = (e: Expense[]) => analytics.awards(e, People);
+const kpis = (rows: Expense[]) => analytics.kpis(rows, People);
+const personalSummary = (p: string, e: Expense[], st: Settlement[]) => analytics.personalSummary(p, e, st, People);
+const settlementStatus = (e: Expense[], st: Settlement[]) => analytics.settlementStatus(e, st, People);
+const shareOf = (rows: Expense[], p: string) => analytics.shareOf(rows, p, People);
+const expenseSchema = expenseSchemaFor(People);
+const settlementSchema = settlementSchemaFor(People);
 
 let nextId = 1;
 const exp = (p: Omit<Partial<Expense>, "amount"> & { amount: string | number; paidBy: string }): Expense => ({
@@ -81,7 +90,6 @@ const exp = (p: Omit<Partial<Expense>, "amount"> & { amount: string | number; pa
   type: "trip",
   splitAmong: [],
   owedTo: null,
-  naveenPayment: null,
   category: "other",
   createdBy: null,
   ...p,
@@ -124,22 +132,6 @@ function exactNetUnits(rows: ExpenseLite[], settlements: { fromPerson: string; t
   }
   return m;
 }
-/** Exact per-person Naveen units (oracle). */
-function exactNaveenUnits(rows: { amount: number | string; type: string; splitAmong: string[]; naveenPayment?: string | null }[]) {
-  const m: Record<string, bigint> = Object.fromEntries(People.map((p) => [p, 0n]));
-  for (const e of rows) {
-    if (e.type !== "trip" || !e.naveenPayment) continue;
-    const mem = membersOf(e.splitAmong);
-    for (const p of mem) m[p] = (m[p] ?? 0n) + (BigInt(toPaise(e.amount)) * U) / BigInt(mem.length);
-  }
-  return m;
-}
-/** Nearest paisa of exact units (half up). */
-const nearestPaise = (u: bigint) => {
-  const t = 2n * u + U, d = 2n * U;
-  const q = t / d;
-  return Number(t % d !== 0n && t < 0n ? q - 1n : q);
-};
 const absB = (x: bigint) => (x < 0n ? -x : x);
 
 /* ---------------------------------------------------------------- original tests (kept) */
@@ -165,15 +157,6 @@ const absB = (x: bigint) => (x < 0n ? -x : x);
   assert(withLend.total === 300 && withLend.lent.B === 100 && withLend.borrowed.C === 100, "lend not in trip total");
   const lt = settle(withLend.net);
   assert(lt.length === 1 && lt[0].from === "C" && lt[0].to === "A" && lt[0].amount === 200, "one combined transfer", lt);
-
-  // Naveen cap: 21K per person
-  const N = ["A", "B"];
-  const base = [{ amount: 40000, type: "trip" as const, splitAmong: N, naveenPayment: "direct" as const }];
-  assert(naveenShares(N, base).paid.A === 20000, "naveen share");
-  assert(naveenOverCap(N, base, { amount: 2000, type: "trip", splitAmong: N, naveenPayment: "indirect" }).length === 0, "exactly 21K ok");
-  const over = naveenOverCap(N, base, { amount: 1500, type: "trip", splitAmong: ["A"], naveenPayment: "indirect" });
-  assert(over.length === 1 && over[0].person === "A" && over[0].over === 500, "over cap for A only", over);
-  assert(naveenOverCap(N, base, { amount: 99999, type: "trip", splitAmong: N, naveenPayment: null }).length === 0, "non-naveen ignored");
 
   // Ownership: only who added it, or the admin
   const krish = { person: "Krish", isAdmin: false };
@@ -234,73 +217,7 @@ const absB = (x: bigint) => (x < 0n ? -x : x);
 {
   const dup = computeBalances(People, [exp({ amount: 70, paidBy: "Krish", splitAmong: ["Krish", "Krish", "Tejas"] })], []);
   assert(dup.share.Krish === 35 && dup.share.Tejas === 35, "duplicate split names de-duplicated", dup.share);
-  const n = naveenShares(People, [exp({ amount: 70, paidBy: "Krish", splitAmong: ["Tejas", "Krish", "Tejas"], naveenPayment: "direct" })]);
-  assert(n.paid.Krish === 35 && n.paid.Tejas === 35, "naveen duplicates de-duplicated", n.paid);
   eq(splitMembers(["Tejas", "Krish", "Tejas", "Zed"], People), ["Krish", "Tejas", "Zed"], "splitMembers order + dedupe");
-}
-
-/* ---------------------------------------------------------------- F25: Naveen cap exactness */
-{
-  const all = People.map((p) => exp({ amount: 21000, paidBy: p, splitAmong: [p], naveenPayment: "direct" }));
-  const nv = (amount: number | string, splitAmong: string[]) => ({ amount, type: "trip" as const, splitAmong, naveenPayment: "direct" as const });
-  assert(naveenOverCap(People, [], nv(21000, ["Aryan"])).length === 0, "21000.00 allowed");
-  assert(naveenOverCap(People, [], nv(21000.01, ["Aryan"])).length === 1, "21000.01 rejected");
-  assert(naveenOverCap(People, [], nv(63000, ["Aryan", "Krish", "Tejas"])).length === 0, "63000 / 3 allowed");
-  assert(naveenOverCap(People, [], nv(63000.01, ["Aryan", "Krish", "Tejas"])).length === 3, "63000.01 / 3 rejected (each 1/3 paisa over, no tolerance)");
-  assert(naveenOverCap(People, [], nv(63000.03, ["Aryan", "Krish", "Tejas"])).length === 3, "63000.03 / 3 rejected");
-  assert(naveenOverCap(People, all, nv(0.07, Seven)).length === 7, "0.07 / 7 on a full cap rejected");
-  assert(naveenOverCap(People, all, nv(0.1, People)).length === 10, "0.10 / 10 on a full cap rejected");
-  assert(naveenOverCap(People, all, nv(0.02, ["Aryan", "Krish", "Tejas"])).length === 3, "0.02 / 3 on a full cap: all three charged 0.0067 → rejected");
-  eq(naveenOverCap(People, all, nv(0.02, ["Aryan", "Krish", "Tejas"]))[0].over, 0.01, "fractional overage rounds UP to 0.01 (never ₹0)");
-  assert(naveenOverCap(People, all.slice(1), nv(0.01, ["Aryan"])).length === 0, "others full, Aryan still has room");
-  // A legacy over-cap person doesn't block payments that don't charge them.
-  const legacy = [exp({ amount: 22000, paidBy: "Aryan", splitAmong: ["Aryan"], naveenPayment: "direct" })];
-  assert(naveenOverCap(People, legacy, nv(100, ["Krish"])).length === 0, "legacy over-cap row doesn't block others");
-  assert(naveenOverCap(People, legacy, nv(100, ["Aryan"])).length === 1, "but does block more for that person");
-
-  // F25 regression: realistic instalments must reach EXACTLY ₹21,000 for everyone (no rounding drift).
-  const seq = (n: number, amount: number, split: string[]) => Array.from({ length: n }, () => exp({ amount, paidBy: "Aryan", splitAmong: split, naveenPayment: "direct" }));
-  const three = ["Aryan", "Krish", "Tejas"];
-  const four = ["Aryan", "Krish", "Tejas", "Anshul"];
-  const eight = People.slice(0, 8);
-  const nine = People.slice(0, 9);
-  const cases: [string, Expense[], number, string[]][] = [
-    ["14 x 10000 + 7000 split 7", seq(14, 10000, Seven), 7000, Seven],
-    ["7 x 20000 + 7000 split 7", seq(7, 20000, Seven), 7000, Seven],
-    ["29 x 5000 + 2000 split 7", seq(29, 5000, Seven), 2000, Seven],
-    ["4 x 35000 + 7000 split 7", seq(4, 35000, Seven), 7000, Seven],
-    ["63000 split 3 as 3 x 21000/3", seq(2, 21000, three), 21000, three],
-    ["63000 split 3 in one go", [], 63000, three],
-    ["3 x 27999.99/4 + 0.03/4", seq(3, 27999.99, four), 0.03, four], // 3 × 6999.9975 = 20999.9925, + 0.0075 = exactly 21,000
-    ["146999.99 split 7 + 0.01 split 7", [exp({ amount: 146999.99, paidBy: "Aryan", splitAmong: Seven, naveenPayment: "direct" })], 0.01, Seven],
-    ["1000 x 147 split 7", seq(146, 1000, Seven), 1000, Seven],
-    ["21 x 10000 split 10", seq(20, 10000, People), 10000, People],
-    ["209999.99 split 10 + 0.01 split 10", [exp({ amount: 209999.99, paidBy: "Aryan", splitAmong: People, naveenPayment: "direct" })], 0.01, People],
-    ["3 x 62999.99/9 + 0.03/9", seq(3, 62999.99, nine), 0.03, nine], // 3 × 6999.99888… + 0.00333… = exactly 21,000
-    ["8 x 21000 split 8", seq(7, 21000, eight), 21000, eight],
-  ];
-  for (const [label, rows, last, split] of cases) {
-    const over = naveenOverCap(People, rows, nv(last, split));
-    const exact = exactNaveenUnits([...rows, { ...nv(last, split) }]);
-    const shouldPass = split.every((p) => exact[p] <= BigInt(NAVEEN_PER_PERSON_PAISE) * U);
-    eq(over.length === 0, shouldPass, `instalments: ${label} matches exact oracle`);
-  }
-  for (const [label, rows, last, split] of cases) {
-    eq(naveenOverCap(People, rows, nv(last, split)), [], `instalments: ${label} reaches exactly 21,000 and is accepted`);
-    const paid = naveenShares(People, [...rows, exp({ amount: last, paidBy: "Aryan", splitAmong: split, naveenPayment: "direct" })]).paid;
-    assert(split.every((p) => paid[p] === 21000), `instalments: ${label} shows ₹21,000`, paid);
-    assert(naveenOverCap(People, [...rows, exp({ amount: last, paidBy: "Aryan", splitAmong: split, naveenPayment: "direct" })], nv(0.01, [split[split.length - 1]])).length === 1, `instalments: ${label} then +0.01 rejected`);
-  }
-  assert(naveenOverCap(People, seq(3, 27999.99, four), nv(0.04, four)).length === 4, "3 x 27999.99/4 + 0.04/4 → 21000.0025 each: rejected");
-  for (const p of People) assert(naveenOverCap(People, [], nv(21000.01, [p])).length === 1, `21000.01 for ${p} rejected`);
-
-  // N9: paid is the exact value rounded to the nearest paisa (0.29, 4.35 etc. must not lose a paisa).
-  const odd = [0.29, 4.35, 1.15, 0.07, 2.01].map((a, i) => exp({ amount: a, paidBy: "Aryan", splitAmong: People.slice(0, (i % 7) + 1), naveenPayment: "indirect" }));
-  const ns = naveenShares(People, odd);
-  const ex = exactNaveenUnits(odd);
-  People.forEach((p) => eq(toPaise(ns.paid[p]), nearestPaise(ex[p]), `naveen paid exact paise for ${p}`));
-  eq(toPaise(ns.total), 29 + 435 + 115 + 7 + 201, "naveen total is the exact row sum");
-  eq(naveenShares(People, [exp({ amount: 0.29, paidBy: "Aryan", splitAmong: ["Aryan"], naveenPayment: "direct" })]).paid.Aryan, 0.29, "0.29 stays 0.29");
 }
 
 /* ---------------------------------------------------------------- F16: expenseShares (display helper) */
@@ -562,7 +479,6 @@ if (process.env.TEST_TZ_ONLY) {
   bad({ dateTime: "2031-01-01T00:00:00Z" }, /between 2025 and 2030/, "2031");
   bad({ description: "   " }, /Description/, "blank description");
   bad({ type: "personal", owedTo: "Krish", splitAmong: [] }, /yourself/, "lend to self");
-  bad({ naveenPayment: "direct", type: "personal", owedTo: "Tejas", splitAmong: [] }, /Naveen/, "naveen must be trip");
   bad({ description: "ZZTEST a\u0000b" }, /invalid characters/, "NUL in description (N2)");
   bad({ description: "a\u001bb" }, /invalid characters/, "ESC in description");
   bad({ description: 5 }, /must be text/, "numeric description (N19)");
@@ -673,150 +589,21 @@ if (process.env.TEST_TZ_ONLY) {
   assert(sumP(bb.net) === 0 && bb.share.Zed === 7.69, "13-way legacy split exact", bb);
 }
 
-/* ---------------------------------------------------------------- seeded fuzz: Naveen cap is exact */
-{
-  for (let i = 0; i < 3000; i++) {
-    const existing = Array.from({ length: int(0, 6) }, () =>
-      exp({ amount: paiseToDecimal(int(1, 4_000_000)), paidBy: pick(People), splitAmong: subset(People), naveenPayment: pick(["direct", "indirect"] as const) })
-    );
-    const next = { amount: paiseToDecimal(int(1, 3_000_000)), type: "trip" as const, splitAmong: subset(People), naveenPayment: "direct" as const };
-    // Exact oracle (units = paise * UNITS_PER_PAISA), checked only for people `next` charges.
-    const after = exactNaveenUnits([...existing, next]);
-    const charged = membersOf(next.splitAmong);
-    const want = charged.filter((p) => after[p] > BigInt(NAVEEN_PER_PERSON_PAISE) * U).sort();
-    const got = naveenOverCap(People, existing, next).map((o) => o.person).sort();
-    eq(got, want, `naveen cap oracle (#${i})`);
-    // N9: displayed paid == exact rounded to the nearest paisa, for every person.
-    const before = exactNaveenUnits(existing);
-    const shown = naveenShares(People, existing);
-    People.forEach((p) => assert(toPaise(shown.paid[p]) === nearestPaise(before[p]), "naveen paid paise == exact oracle", { i, p }));
-    eq(toPaise(shown.total), existing.reduce((s, e) => s + toPaise(e.amount), 0), `naveen total exact (#${i})`);
-  }
-}
-
-/* ---------------------------------------------------------------- SQL Naveen cap == JS Naveen cap (PGlite) */
-async function sqlParity() {
+/* ---------------------------------------------------------------- migration 0006 (PGlite) */
+async function migrations() {
   const { PGlite } = await import("@electric-sql/pglite");
   const { drizzle } = await import("drizzle-orm/pglite");
   const { migrate } = await import("drizzle-orm/pglite/migrator");
   const { sql } = await import("drizzle-orm");
-  const { insertNaveenWithinCap } = await import("../app/api/expenses/naveen-insert");
   const schema = await import("../db/schema");
 
   const db = drizzle(new PGlite(), { schema }); // in-memory, throwaway
   await migrate(db, { migrationsFolder: path.join(__dirname, "..", "drizzle") });
-  const dbl = db as unknown as Parameters<typeof insertNaveenWithinCap>[0];
-
-  const tryInsert = (amount: string, splitAmong: string[]) =>
-    insertNaveenWithinCap(
-      dbl,
-      {
-        description: "fuzz",
-        amount,
-        paise: toPaise(amount),
-        dateTime: new Date("2026-12-19T06:00:00Z"),
-        paidBy: "Aryan",
-        splitAmong,
-        naveenPayment: "direct",
-        category: "other",
-        createdBy: "Aryan",
-      },
-      PEOPLE
-    );
   const existingRows = async () =>
     (await db.select().from(schema.expenses)).map((r) => ({ ...r, splitAmong: r.splitAmong as string[] }));
 
-  // Exact boundaries.
-  assert((await tryInsert("21000.00", ["Aryan"])) !== null, "SQL: 21000.00 allowed");
-  assert((await tryInsert("0.01", ["Aryan"])) === null, "SQL: 1 paisa over rejected");
-  assert((await tryInsert("63000.00", ["Krish", "Tejas", "Anshul"])) !== null, "SQL: 63000 / 3 allowed");
-  assert((await tryInsert("0.02", ["Shlok", "Sarthak", "Krish"])) === null, "SQL: 0.02/3 charges full Krish 0.0067 → rejected");
-  assert((await tryInsert("0.03", ["Shlok", "Sarthak", "Krishnam"])) !== null, "SQL: 0.03/3 for people with room");
-
-  // F25: instalment patterns reach exactly ₹21,000 in SQL too, and 1 more paisa is rejected.
-  const three = ["Aryan", "Krish", "Tejas"];
-  const instalments: [string, number, string, string[]][] = [
-    ["14 x 10000 + 7000 / 7", 14, "10000.00", Seven],
-    ["7 x 20000 + 7000 / 7", 7, "20000.00", Seven],
-    ["29 x 5000 + 2000 / 7", 29, "5000.00", Seven],
-    ["4 x 35000 + 7000 / 7", 4, "35000.00", Seven],
-    ["63000 / 3 in one go", 1, "63000.00", three],
-    ["3 x 21000 / 3", 3, "21000.00", three],
-    ["20 x 10000 + 10000 / 10", 20, "10000.00", People],
-    ["3 x 62999.99 + 0.03 / 9", 3, "62999.99", People.slice(0, 9)],
-  ];
-  for (const [label, n, amt, split] of instalments) {
-    await db.execute(sql`DELETE FROM expenses`);
-    for (let k = 0; k < n; k++) assert((await tryInsert(amt, split)) !== null, `SQL instalments ${label}: #${k + 1} accepted`);
-    const total = BigInt(NAVEEN_PER_PERSON_PAISE) * BigInt(split.length) - BigInt(n) * BigInt(toPaise(amt));
-    if (total > 0n) assert((await tryInsert(paiseToDecimal(Number(total)), split)) !== null, `SQL instalments ${label}: final payment accepted`);
-    const paid = naveenShares(PEOPLE, await existingRows()).paid;
-    assert(split.every((p) => paid[p] === 21000), `SQL instalments ${label}: exactly 21,000`, paid);
-    assert((await tryInsert("0.01", [split[split.length - 1]])) === null, `SQL instalments ${label}: +0.01 rejected`);
-    assert((await tryInsert("0.01", split)) === null, `SQL instalments ${label}: +0.01 split rejected`);
-  }
-
-  // Fuzz: random existing rows (inserted raw, may even contain duplicates / be over cap), random candidate.
-  let accepted = 0, rejected = 0;
-  for (let i = 0; i < 600; i++) {
-    if (i % 25 === 0) await db.execute(sql`DELETE FROM expenses`);
-    if (rand() < 0.5) {
-      const split = rand() < 0.15 ? [] : rand() < 0.15 ? [...subset(People), pick(People)] : subset(People);
-      // Mix of round instalments (which must land exactly on the cap) and random paise amounts.
-      const seedAmt = rand() < 0.4 ? pick([1000, 2000, 5000, 7000, 10000, 20000, 21000, 35000, 63000]) * 100 * (rand() < 0.5 ? 1 : split.length || 7) / 7 : int(1, 3_000_000);
-      await db.insert(schema.expenses).values({
-        description: "seed",
-        amount: paiseToDecimal(Math.round(seedAmt)),
-        dateTime: new Date("2026-12-19T06:00:00Z"),
-        paidBy: "Aryan",
-        type: "trip",
-        splitAmong: split,
-        naveenPayment: pick(["direct", "indirect"] as const),
-      });
-    }
-    const split = subset(People);
-    // Candidates near the boundary: tiny amounts, random, or exactly what fills someone's remaining room.
-    const rows0 = await existingRows();
-    const room = Number(BigInt(NAVEEN_PER_PERSON_PAISE) * BigInt(split.length) - exactNaveenUnits(rows0)[split[0]] * BigInt(split.length) / U);
-    const r = rand();
-    const amount = paiseToDecimal(r < 0.3 ? int(1, 20) : r < 0.55 && room > 0 ? room + int(-1, 1) || 1 : int(1, 3_000_000));
-    const before = await existingRows();
-    const expectOk = naveenOverCap(PEOPLE, before, { amount, type: "trip", splitAmong: split, naveenPayment: "direct" }).length === 0;
-    const id = await tryInsert(amount, split);
-    assert((id !== null) === expectOk, "SQL cap == JS cap", { seed: SEED, i, amount, split, before: before.map((r) => [r.amount, r.splitAmong]) });
-    if (id !== null) accepted++;
-    else rejected++;
-  }
-  assert(accepted > 20 && rejected > 20, "SQL fuzz exercised both outcomes", { accepted, rejected });
-
-  // N14: the insert pins READ COMMITTED itself, even if the database default is stricter.
-  await db.execute(sql`SET default_transaction_isolation = 'repeatable read'`);
-  // Concurrency: 5 simultaneous 1-paisa payments when only 2 paise of room are left → exactly 2 succeed.
-  await db.execute(sql`DELETE FROM expenses`);
-  assert((await tryInsert("20999.98", ["Aryan"])) !== null, "SQL: 20999.98 seeded");
-  const results = await Promise.all(Array.from({ length: 5 }, () => tryInsert("0.01", ["Aryan"])));
-  eq(results.filter((r) => r !== null).length, 2, "SQL: concurrent inserts stop exactly at the cap");
-  const total = (await existingRows()).reduce((s, r) => s + toPaise(r.amount), 0);
-  eq(total, NAVEEN_PER_PERSON_PAISE, "SQL: Aryan ends at exactly ₹21,000.00");
-  await db.execute(sql`RESET default_transaction_isolation`);
-  // Legacy 13-person split (3 unknown names) still exact in SQL: scale becomes lcm(1..13) = 360360.
-  await db.execute(sql`DELETE FROM expenses`);
-  const thirteen = [...PEOPLE, "Zed", "Yan", "Xi"];
-  await db.insert(schema.expenses).values({ description: "legacy", amount: "272999.99", dateTime: new Date("2026-12-19T06:00:00Z"), paidBy: "Aryan", type: "trip", splitAmong: thirteen, naveenPayment: "direct" });
-  const legacyRows = await existingRows();
-  // 272999.99 / 13 leaves everyone 1/13 paisa short of the cap, so 0.01 split 13 ways fills it exactly.
-  const legacyCases: [string, string[], boolean][] = [["0.01", ["Aryan"], false], ["0.01", [...thirteen], true], ["0.02", [...thirteen], false], ["0.02", ["Krish", "Zed"], false]];
-  for (const [amt, split, ok] of legacyCases) {
-    const expectOk = naveenOverCap(PEOPLE, legacyRows, { amount: amt, type: "trip", splitAmong: split, naveenPayment: "direct" }).length === 0;
-    eq(expectOk, ok, "JS cap on a legacy 13-way split", { amt, split });
-    const id = await tryInsert(amt, split);
-    assert((id !== null) === expectOk, "SQL == JS for a legacy 13-way split", { amt, split, expectOk });
-    if (id !== null) await db.execute(sql`DELETE FROM expenses WHERE id = ${id}`);
-  }
-
   // Migration 0006: an old "everyone" row (empty split) keeps meaning the original seven now that Riya,
   // Rashi and Amisha have joined. Re-run its SQL on such a row, a lend and a row with named people.
-  await db.execute(sql`DELETE FROM expenses`);
   const at = { dateTime: new Date("2026-12-19T06:00:00Z"), paidBy: "Aryan" };
   await db.insert(schema.expenses).values([
     { ...at, description: "old everyone", amount: "700.00", type: "trip", splitAmong: [] },
@@ -831,7 +618,6 @@ async function sqlParity() {
   eq([splitOf("lend"), splitOf("named")], [[], ["Riya", "Aryan"]], "0006: lends and named splits are untouched");
   const shares = computeBalances(People, migrated, []).share;
   eq([shares.Aryan, shares.Krish, shares.Riya, shares.Amisha], [115, 100, 15, 0], "0006: new members owe nothing for old everyone rows");
-  console.log(`  SQL parity: ${accepted} accepted, ${rejected} rejected — all matched the JS cap`);
 }
 
 /** N11: re-run the timezone-sensitive tests under other device timezones (child processes). */
@@ -843,7 +629,7 @@ function otherTimezones() {
   }
 }
 
-sqlParity()
+migrations()
   .then(() => {
     otherTimezones();
     console.log(`ok: ${checks} checks passed (seed ${SEED}, TZ=${process.env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone})`);

@@ -57,6 +57,13 @@
       "when": 1795846094876,
       "tag": "0007_offline",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797526727299,
+      "tag": "0008_trips",
+      "breakpoints": true
     }
   ]
 }

@@ -18,10 +18,8 @@ import {
   Trophy,
   Wallet,
 } from "lucide-react";
-import { PEOPLE } from "@/lib/people";
 import { dayKey, dayLabel, personalSummary, type ActivityItem, type PersonalSummary, type VsOthers } from "@/lib/analytics";
 import { categoryOf } from "@/lib/categories";
-import { NAVEEN_PER_PERSON, isNaveenMember } from "@/lib/naveen";
 import { formatINR, formatINR0 } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { Transfer } from "@/lib/balances";
@@ -30,6 +28,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Avatar } from "./avatar";
 import { useMe, type Me } from "./me";
+import { useTrip } from "./trip";
 import type { Expense, Settlement } from "./types";
 
 /* Data-viz colours (same validated palette as the Dashboard): "you" is the one highlighted series,
@@ -68,7 +67,8 @@ export function Home({
   onSettle: (t: SettleSuggestion) => void;
 }) {
   const me = useMe();
-  const s = useMemo(() => personalSummary(me.person, expenses, settlements), [me.person, expenses, settlements]);
+  const { members } = useTrip();
+  const s = useMemo(() => personalSummary(me.person, expenses, settlements, members), [me.person, expenses, settlements, members]);
   const nothingYet = !loading && expenses.length === 0 && settlements.length === 0;
 
   return (
@@ -372,7 +372,6 @@ function TransferGroup({
  * ============================================================================================== */
 
 function KpiTiles({ s }: { s: PersonalSummary }) {
-  const naveenPct = Math.min(1, s.naveenPaid / NAVEEN_PER_PERSON);
   return (
     <section aria-label="Your numbers" className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-4">
       <Tile icon={Wallet} label="You paid" value={formatINR0(s.paid)} sub={`${plural(s.paidCount, "payment")} for the group`}>
@@ -387,16 +386,12 @@ function KpiTiles({ s }: { s: PersonalSummary }) {
         value={formatINR0(s.avgPerDay)}
         sub={s.activeDays ? `Your share over ${plural(s.activeDays, "day")} with spend` : "No days with spend yet"}
       />
-      {isNaveenMember(s.person) ? (
-        <Tile icon={Mountain} label="Naveen package" value={formatINR0(s.naveenPaid)} sub={`of ${formatINR0(NAVEEN_PER_PERSON)} · ${pct(naveenPct)} paid`} progress={naveenPct} />
-      ) : (
-        <Tile icon={Mountain} label="Naveen package" value="Not included" sub="You're not on Naveen's package" />
-      )}
+      <Tile icon={Mountain} label="Trip total" value={formatINR0(s.tripTotal)} sub={`${plural(s.groupCount, "expense")} by the group of ${s.memberCount}`} />
       <Tile
         icon={Medal}
         label="Payer rank"
         value={s.paid > 0 ? `#${s.payerRank}${s.payerRankTied ? " (tied)" : ""}` : "–"}
-        sub={s.paid > 0 ? `of ${PEOPLE.length} by amount paid` : "You haven't paid for the group yet"}
+        sub={s.paid > 0 ? `of ${s.memberCount} by amount paid` : "You haven't paid for the group yet"}
       />
       <Tile
         icon={Trophy}
@@ -457,6 +452,7 @@ function Tile({
  * "How you compare"). Neutral colour: paying more or less is not good or bad in itself.
  */
 function VsChip({ v }: { v: VsOthers }) {
+  const others = useTrip().members.length - 1;
   const Icon = v.diff > 0 ? ArrowUpRight : v.diff < 0 ? ArrowDownRight : Equal;
   const dir = v.diff > 0 ? "above" : "below";
   const text =
@@ -468,7 +464,7 @@ function VsChip({ v }: { v: VsOthers }) {
   return (
     <span
       className="inline-flex max-w-full items-start gap-1 rounded-lg bg-[#eef3f9] px-2 py-1 text-[11px] font-medium leading-tight text-[#1d3557]"
-      title={`Others' average (${PEOPLE.length - 1} members): ${formatINR(v.avg)}`}
+      title={`Others' average (${plural(others, "member")}): ${formatINR(v.avg)}`}
     >
       <Icon className="mt-px h-3 w-3 shrink-0" aria-hidden />
       <span>{text}</span>
@@ -484,7 +480,8 @@ function CompareCard({ s, className }: { s: PersonalSummary; className?: string 
   const [metric, setMetric] = useState<"paid" | "share">("paid");
   const v = metric === "paid" ? s.paidVsOthers : s.shareVsOthers;
   const mine = metric === "paid" ? s.paid : s.share;
-  const rows = [...s.peers].sort((a, b) => b[metric] - a[metric] || PEOPLE.indexOf(a.person as (typeof PEOPLE)[number]) - PEOPLE.indexOf(b.person as (typeof PEOPLE)[number]));
+  // Ties keep the trip's member order (peers come in that order and the sort is stable).
+  const rows = [...s.peers].sort((a, b) => b[metric] - a[metric]);
   const max = Math.max(1, v.avg, ...rows.map((r) => r[metric]));
   const at = (x: number) => `${Math.min(100, (x / max) * 100)}%`;
   const verb = metric === "paid" ? "paid" : "your share is";

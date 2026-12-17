@@ -8,7 +8,7 @@ import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { AddExpense } from "./add-expense";
 import { Home } from "./home";
 import type { Transfer } from "@/lib/balances";
-import { PEOPLE } from "@/lib/people";
+import type { TripInfo } from "@/lib/trips";
 import { GlassNav, LiquidGlassDefs, TABS } from "./glass-nav";
 import { MountainBanner } from "./mountain-banner";
 import { RawExpenses } from "./raw-expenses";
@@ -17,6 +17,7 @@ import type { Expense, Settlement } from "./types";
 import { MeProvider, type Me } from "./me";
 import { UserChip } from "./user-chip";
 import { PhotosProvider } from "./avatar";
+import { TripProvider } from "./trip";
 
 /** Neutral placeholder shown while the dashboard's chart bundle downloads. */
 function DashboardSkeleton() {
@@ -120,8 +121,12 @@ class AuthError extends Error {
   }
 }
 
-/** `initialTab` is the raw ?tab= value from the server render; missing or unknown values open Home. */
-export function AppShell({ me, initialTab }: { me: Me; initialTab?: string }) {
+/**
+ * One trip's screens. `trip` is the open trip (the page remounts this with a new key when the trip changes);
+ * `canSwitchTrip` is true for someone on more than one trip, who then gets "Switch trip" in the account menu.
+ * `initialTab` is the raw ?tab= value from the server render; missing or unknown values open Home.
+ */
+export function AppShell({ me, trip, canSwitchTrip = false, initialTab }: { me: Me; trip: TripInfo; canSwitchTrip?: boolean; initialTab?: string }) {
   const [tab, setTabState] = useState<TabValue>(() => parseTab(initialTab));
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [settlements, setSettlements] = useState<Settlement[]>([]);
@@ -147,7 +152,8 @@ export function AppShell({ me, initialTab }: { me: Me; initialTab?: string }) {
   const fetchOnce = useCallback(async (id: number, signal: AbortSignal) => {
     try {
       const opts = { cache: "no-store" as const, signal };
-      const [e, s] = await Promise.all([fetch("/api/expenses", opts), fetch("/api/settlements", opts)]);
+      const q = `?trip=${encodeURIComponent(trip.id)}`;
+      const [e, s] = await Promise.all([fetch(`/api/expenses${q}`, opts), fetch(`/api/settlements${q}`, opts)]);
       for (const r of [e, s]) {
         if (r.status === 401) throw new AuthError(401, await errorMessage(r, "Sign in required"));
         if (r.status === 403) throw new AuthError(403, await errorMessage(r, "Your account is no longer on the trip list"));
@@ -185,7 +191,7 @@ export function AppShell({ me, initialTab }: { me: Me; initialTab?: string }) {
       // A fixed id means repeated failures update one toast instead of stacking new ones.
       toast.error(msg, { id: "load-error" });
     }
-  }, []);
+  }, [trip.id]);
 
   const load = useCallback((): Promise<void> => {
     const id = ++seq.current;
@@ -307,6 +313,7 @@ export function AppShell({ me, initialTab }: { me: Me; initialTab?: string }) {
 
   return (
     <MeProvider value={me}>
+    <TripProvider value={trip}>
     <PhotosProvider value={me.image ? { ...photos, [me.person]: me.image } : photos}>
     <Tabs value={tab} onValueChange={setTab} orientation={isDesktop ? "vertical" : "horizontal"}>
       <LiquidGlassDefs />
@@ -314,7 +321,7 @@ export function AppShell({ me, initialTab }: { me: Me; initialTab?: string }) {
         {/* Desktop: liquid glass side panel */}
         <aside className="hidden w-52 shrink-0 lg:sticky lg:top-8 lg:block lg:self-start">
           <GlassNav value={tab} variant="side" />
-          <UserChip className="mt-3" align="left" closeSignal={tab} />
+          <UserChip className="mt-3" align="left" closeSignal={tab} switchTrip={canSwitchTrip} />
         </aside>
 
         <div className="relative min-w-0 flex-1">
@@ -327,10 +334,10 @@ export function AppShell({ me, initialTab }: { me: Me; initialTab?: string }) {
             <div className="relative flex items-start gap-3 px-4 pt-4 sm:px-6 sm:pt-5">
               <div className="relative min-w-0 flex-1">
                 {/* One line each at every width (the chip shrinks first, see UserChip); truncate is a last resort. */}
-                <h1 className="truncate text-xl font-semibold tracking-tight text-[#0f2238] sm:text-2xl">Uttarakhand trip</h1>
-                <p className="truncate text-sm text-[#3a4e66]">18 December · {PEOPLE.length} people</p>
+                <h1 className="truncate text-xl font-semibold tracking-tight text-[#0f2238] sm:text-2xl">{trip.title}</h1>
+                <p className="truncate text-sm text-[#3a4e66]">{trip.when ? `${trip.when} · ` : ""}{trip.members.length} people</p>
               </div>
-              <UserChip className="-mr-1 -mt-1 shrink-0 lg:hidden" closeSignal={tab} />
+              <UserChip className="-mr-1 -mt-1 shrink-0 lg:hidden" closeSignal={tab} switchTrip={canSwitchTrip} />
             </div>
           </header>
 
@@ -338,7 +345,7 @@ export function AppShell({ me, initialTab }: { me: Me; initialTab?: string }) {
             <Home expenses={expenses} settlements={settlements} loading={loading} onNavigate={setTab} onSettle={settleWith} />
           </TabsContent>
           <TabsContent value="add" forceMount className={panel}>
-            <AddExpense onSaved={load} expenses={expenses} loading={loading} />
+            <AddExpense onSaved={load} expenses={expenses} />
           </TabsContent>
           <TabsContent value="raw" forceMount className={panel}>
             <RawExpenses expenses={expenses} onChanged={load} loading={loading} />
@@ -376,6 +383,7 @@ export function AppShell({ me, initialTab }: { me: Me; initialTab?: string }) {
       <GlassNav value={tab} variant="bar" />
     </Tabs>
     </PhotosProvider>
+    </TripProvider>
     </MeProvider>
   );
 }

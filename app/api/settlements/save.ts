@@ -1,8 +1,9 @@
 import { eq } from "drizzle-orm";
 import { deletedClientIds, expenses, settlements } from "@/db/schema";
-import { clientIdOf, firstError, settlementSchema } from "@/lib/validate";
+import { clientIdOf, firstError, settlementSchemaFor } from "@/lib/validate";
 import { paiseToDecimal, toPaise } from "@/lib/balances";
-import type { Db, SaveResult } from "../expenses/save";
+import { resolveTrip } from "@/lib/trips";
+import { BAD_TRIP, tripOf, type Db, type SaveResult } from "../expenses/save";
 
 // No "server-only" imports here, so scripts/test-offline.ts can run this against an in-memory database.
 
@@ -29,7 +30,7 @@ const replay = (row: Row, raw: unknown): SaveResult => ({
 const byClientId = async (db: Db, cid: string) =>
   (await db.select().from(settlements).where(eq(settlements.clientId, cid)).limit(1))[0];
 
-/** Records one settlement; the same rules and order as saveExpense (app/api/expenses/save.ts), without the cap. */
+/** Records one settlement; the same rules and order as saveExpense (app/api/expenses/save.ts). */
 export async function saveSettlement(db: Db, member: { person: string; isAdmin: boolean }, raw: unknown): Promise<SaveResult> {
   const cid = clientIdOf(raw);
   if (cid) {
@@ -43,7 +44,9 @@ export async function saveSettlement(db: Db, member: { person: string; isAdmin: 
     if (gone || other) return { status: 400, body: { error: "This entry's id is already used by another entry", code: "invalid" } };
   }
 
-  const parsed = settlementSchema.safeParse(raw);
+  const trip = resolveTrip(member.person, tripOf(raw));
+  if (!trip) return BAD_TRIP;
+  const parsed = settlementSchemaFor(trip.members).safeParse(raw);
   if (!parsed.success) return { status: 400, body: { error: firstError(parsed.error), code: "invalid" } };
   const v = parsed.data;
   if (v.asPerson && v.asPerson !== member.person)
@@ -62,6 +65,7 @@ export async function saveSettlement(db: Db, member: { person: string; isAdmin: 
       note: v.note || null,
       createdBy: member.person,
       clientId,
+      trip: trip.id,
     })
     .onConflictDoNothing({ target: settlements.clientId })
     .returning();

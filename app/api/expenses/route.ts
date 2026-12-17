@@ -1,17 +1,21 @@
 import { NextResponse } from "next/server";
-import { desc } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { expenses } from "@/db/schema";
-import { methodNotAllowed, readJson, requireMember, withErrors } from "@/lib/session";
+import { apiError, methodNotAllowed, readJson, requireMember, withErrors } from "@/lib/session";
+import { resolveTrip } from "@/lib/trips";
 import { saveExpense } from "./save";
 
 export const dynamic = "force-dynamic";
 
-export const GET = withErrors("load the expenses", async () => {
-  const { error } = await requireMember();
+export const GET = withErrors("load the expenses", async (req: Request) => {
+  const { member, error } = await requireMember();
   if (error) return error;
+  // ?trip= names the trip; it may be left out by someone who is on only one. Only that trip's rows are returned.
+  const trip = resolveTrip(member.person, new URL(req.url).searchParams.get("trip"));
+  if (!trip) return apiError("Trip not found", 404, "bad_trip");
   const db = await getDb();
-  const rows = await db.select().from(expenses).orderBy(desc(expenses.dateTime));
+  const rows = await db.select().from(expenses).where(eq(expenses.trip, trip.id)).orderBy(desc(expenses.dateTime));
   return NextResponse.json(rows);
 });
 

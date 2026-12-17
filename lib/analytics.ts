@@ -1,11 +1,11 @@
-import { PEOPLE } from "./people";
 import { CATEGORIES } from "./categories";
 import { computeBalances, expenseShares, personalLends, settle, splitMembers, toPaise, toRupees, tripShareOf, type Transfer } from "./balances";
-import { NAVEEN_MEMBERS, naveenShares } from "./naveen";
 import { dayKeyIST, dayLabelIST, hourIST } from "./format";
 import type { Expense, Settlement } from "@/components/types";
 
-export type TypeFilter = "trip" | "personal" | "naveen" | "all";
+// Every function that needs to know who is on the trip takes `people`: the open trip's members, in display order.
+
+export type TypeFilter = "trip" | "personal" | "all";
 export type Filters = { from: string; to: string; person: string; type: TypeFilter; category: string };
 export const EMPTY_FILTERS: Filters = { from: "", to: "", person: "", type: "trip", category: "" };
 
@@ -26,7 +26,6 @@ export function applyFilters(expenses: Expense[], f: Filters) {
   return expenses.filter((e) => {
     if (f.type === "trip" && e.type !== "trip") return false;
     if (f.type === "personal" && e.type !== "personal") return false;
-    if (f.type === "naveen" && !e.naveenPayment) return false;
     if (f.person && !involves(e, f.person)) return false;
     if (f.category && e.category !== f.category) return false;
     const k = dayKey(e.dateTime);
@@ -75,8 +74,8 @@ export function dailySeries(rows: Expense[]) {
   return out;
 }
 
-export function paidByPerson(rows: Expense[]) {
-  return PEOPLE.map((p) => ({ person: p, amount: sum(rows.filter((e) => e.paidBy === p)) }));
+export function paidByPerson(rows: Expense[], people: readonly string[]) {
+  return people.map((p) => ({ person: p, amount: sum(rows.filter((e) => e.paidBy === p)) }));
 }
 
 export function categoryTotals(rows: Expense[]) {
@@ -88,14 +87,14 @@ export function categoryTotals(rows: Expense[]) {
  * spend, and `avgDaily` = total / days (so an advance booking weeks earlier doesn't dilute it).
  * `share` is total ÷ number of trip members (use shareOf() for one person's real share).
  */
-export function kpis(rows: Expense[]) {
+export function kpis(rows: Expense[], people: readonly string[]) {
   const totalP = sumPaise(rows);
   const days = new Set(rows.map((e) => dayKey(e.dateTime))).size;
   const largest = rows.reduce<Expense | null>((m, e) => (!m || toPaise(e.amount) > toPaise(m.amount) ? e : m), null);
   return {
     total: toRupees(totalP),
     count: rows.length,
-    share: toRupees(Math.round(totalP / PEOPLE.length)),
+    share: people.length ? toRupees(Math.round(totalP / people.length)) : 0,
     avgDaily: days ? toRupees(Math.round(totalP / days)) : 0,
     days,
     largest,
@@ -107,8 +106,8 @@ export function kpis(rows: Expense[]) {
  * summed exactly and rounded to the nearest paisa once — the same value as computeBalances().share.
  * Personal lends are not trip spend, so they count 0.
  */
-export function shareOf(rows: Expense[], person: string): number {
-  return tripShareOf(rows, PEOPLE, person);
+export function shareOf(rows: Expense[], person: string, people: readonly string[]): number {
+  return tripShareOf(rows, people, person);
 }
 
 const pendingPaise = (transfers: Transfer[]) => transfers.reduce((s, t) => s + toPaise(t.amount), 0);
@@ -120,12 +119,12 @@ const pendingPaise = (transfers: Transfer[]) => transfers.reduce((s, t) => s + t
  * When nothing was ever owed (initialPending 0), pct is 1 if nothing is pending either, else 0 — so a
  * stray settlement with no expenses shows 0% next to its pending transfer, never "100% settled".
  */
-export function settlementStatus(expenses: Expense[], settlements: Settlement[]) {
-  const { net, settledPaid } = computeBalances([...PEOPLE], expenses, settlements);
+export function settlementStatus(expenses: Expense[], settlements: Settlement[], people: readonly string[]) {
+  const { net, settledPaid } = computeBalances([...people], expenses, settlements);
   const transfers = settle(net);
   const settled = toRupees(Object.values(settledPaid).reduce((s, v) => s + toPaise(v), 0));
   const pendingP = pendingPaise(transfers);
-  const initialP = pendingPaise(settle(computeBalances([...PEOPLE], expenses, []).net));
+  const initialP = pendingPaise(settle(computeBalances([...people], expenses, []).net));
   const pct = initialP > 0 ? Math.min(1, Math.max(0, 1 - pendingP / initialP)) : pendingP === 0 ? 1 : 0;
   return { net, transfers, settled, pending: toRupees(pendingP), pct };
 }
@@ -137,17 +136,17 @@ export function topExpenses(rows: Expense[], n = 5) {
 export type Award = { title: string; winner: string; detail: string };
 
 /** Fun whole-trip awards. Ties are shared: winner becomes "Krish & Krishnam". */
-export function awards(expenses: Expense[]): Award[] {
+export function awards(expenses: Expense[], people: readonly string[]): Award[] {
   const trip = expenses.filter((e) => e.type === "trip");
   const personal = expenses.filter((e) => e.type === "personal");
   // Scores are integers (paise or counts), so ties compare exactly.
   const best = (score: (p: string) => number) => {
-    const scored = PEOPLE.map((p) => ({ p, v: score(p) }));
+    const scored = people.map((p) => ({ p, v: score(p) }));
     const top = Math.max(...scored.map((s) => s.v));
     if (!(top > 0)) return null;
     const winners = scored.filter((s) => s.v === top);
     // Everyone tied: nobody stands out, so there is no award.
-    if (winners.length === PEOPLE.length) return null;
+    if (winners.length === people.length) return null;
     return { p: winners.map((s) => s.p).join(" & "), v: top };
   };
   const fmt = (paise: number) =>
@@ -177,11 +176,10 @@ export function awards(expenses: Expense[]): Award[] {
   return out.filter((a): a is Award => !!a);
 }
 
-export function personStatement(person: string, expenses: Expense[], settlements: Settlement[]) {
-  const { spent, share, lent, borrowed, net, settledPaid, settledReceived } = computeBalances([...PEOPLE], expenses, settlements);
+export function personStatement(person: string, expenses: Expense[], settlements: Settlement[], people: readonly string[]) {
+  const { spent, share, lent, borrowed, net, settledPaid, settledReceived } = computeBalances([...people], expenses, settlements);
   const transfers = settle(net);
   const lends = personalLends(expenses);
-  const naveen = naveenShares(NAVEEN_MEMBERS, expenses);
   const pick = (list: Transfer[], key: "from" | "to") => list.filter((t) => t[key] === person);
   return {
     paid: spent[person] ?? 0,
@@ -195,7 +193,6 @@ export function personStatement(person: string, expenses: Expense[], settlements
     lentTo: pick(lends, "to"),
     settledPaid: settledPaid[person] ?? 0,
     settledReceived: settledReceived[person] ?? 0,
-    naveenPaid: naveen.paid[person] ?? 0,
     expenseCount: expenses.filter((e) => involves(e, person)).length,
   };
 }
@@ -226,14 +223,13 @@ export type PersonalSummary = ReturnType<typeof personalSummary>;
  * the step-by-step breakdown (paid − share + lent − borrowed + settled paid − settled received), which
  * uses per-person rounded figures, and the real balance, which is rounded once over everyone.
  */
-export function personalSummary(person: string, expenses: Expense[], settlements: Settlement[]) {
-  const b = computeBalances([...PEOPLE], expenses, settlements);
-  const before = computeBalances([...PEOPLE], expenses, []);
+export function personalSummary(person: string, expenses: Expense[], settlements: Settlement[], people: readonly string[]) {
+  const b = computeBalances([...people], expenses, settlements);
+  const before = computeBalances([...people], expenses, []);
   const transfers = settle(b.net);
   const lends = personalLends(expenses);
-  const naveen = naveenShares(NAVEEN_MEMBERS, expenses);
   const trips = expenses.filter((e) => e.type === "trip");
-  const others = PEOPLE.filter((p) => p !== person);
+  const others = people.filter((p) => p !== person);
   const val = (rec: Record<string, number>, p: string) => rec[p] ?? 0;
 
   const paid = val(b.spent, person);
@@ -258,12 +254,12 @@ export function personalSummary(person: string, expenses: Expense[], settlements
   const rankBy = (rec: Record<string, number>) => 1 + others.filter((p) => toPaise(val(rec, p)) > toPaise(val(rec, person))).length;
   const tiedBy = (rec: Record<string, number>) => others.some((p) => toPaise(val(rec, p)) === toPaise(val(rec, person)));
 
-  const myTrips = trips.filter((e) => splitMembers(e.splitAmong, PEOPLE).includes(person));
+  const myTrips = trips.filter((e) => splitMembers(e.splitAmong, people).includes(person));
   const paidTrips = trips.filter((e) => e.paidBy === person);
   const biggestPaid = paidTrips.reduce<Expense | null>((m, e) => (!m || toPaise(e.amount) > toPaise(m.amount) ? e : m), null);
 
   // Their share by category (each category exact, rounded once).
-  const byCategory = CATEGORIES.map((c) => ({ ...c, amount: tripShareOf(myTrips.filter((e) => e.category === c.value), PEOPLE, person) }));
+  const byCategory = CATEGORIES.map((c) => ({ ...c, amount: tripShareOf(myTrips.filter((e) => e.category === c.value), people, person) }));
 
   // Their share per IST day, with the same gap rule as dailySeries().
   const dayRows = new Map<string, Expense[]>();
@@ -278,7 +274,7 @@ export function personalSummary(person: string, expenses: Expense[], settlements
     if (daysBetween(first, last) <= MAX_FILLED_DAYS) for (let k = first; k <= last; k = nextDay(k)) days.push(k);
     else days.push(...keys);
   }
-  const daily = days.map((k) => ({ day: k, label: dayLabel(k), share: dayRows.has(k) ? tripShareOf(dayRows.get(k)!, PEOPLE, person) : 0 }));
+  const daily = days.map((k) => ({ day: k, label: dayLabel(k), share: dayRows.has(k) ? tripShareOf(dayRows.get(k)!, people, person) : 0 }));
   const activeDays = keys.length;
   const avgPerDay = activeDays ? toRupees(Math.round(toPaise(share) / activeDays)) : 0;
 
@@ -290,7 +286,7 @@ export function personalSummary(person: string, expenses: Expense[], settlements
     .map((e) => {
       const amount = toRupees(toPaise(e.amount));
       if (e.type === "personal") return { expense: e, role: e.paidBy === person ? "lent" : "borrowed", paid: 0, share: amount };
-      const mine = expenseShares(e, PEOPLE).find(([p]) => p === person)?.[1] ?? 0;
+      const mine = expenseShares(e, people).find(([p]) => p === person)?.[1] ?? 0;
       return { expense: e, role: e.paidBy === person ? "paid" : "share", paid: e.paidBy === person ? amount : 0, share: mine };
     });
 
@@ -303,6 +299,10 @@ export function personalSummary(person: string, expenses: Expense[], settlements
   return {
     person,
     tripTotal: b.total,
+    /** How many trip expenses the whole group has recorded. */
+    groupCount: trips.length,
+    /** How many people are on the trip. */
+    memberCount: people.length,
     paid,
     share,
     lent,
@@ -319,7 +319,6 @@ export function personalSummary(person: string, expenses: Expense[], settlements
     /** Personal-lend breakdown (already included in the transfers above). */
     owesYouPersonally: lends.filter((t) => t.to === person),
     youOwePersonally: lends.filter((t) => t.from === person),
-    naveenPaid: naveen.paid[person] ?? 0,
     paidVsOthers: vs(paid, avgOthers(b.spent)),
     shareVsOthers: vs(share, avgOthers(b.share)),
     payerRank: rankBy(b.spent),
@@ -334,8 +333,8 @@ export function personalSummary(person: string, expenses: Expense[], settlements
     activeDays,
     avgPerDay,
     recent,
-    awards: awards(expenses).filter((a) => a.winner.split(" & ").includes(person)),
+    awards: awards(expenses, people).filter((a) => a.winner.split(" & ").includes(person)),
     /** Everyone's paid / share / balance, for the comparison chart. */
-    peers: PEOPLE.map((p) => ({ person: p, paid: val(b.spent, p), share: val(b.share, p), net: val(b.net, p) })),
+    peers: people.map((p) => ({ person: p, paid: val(b.spent, p), share: val(b.share, p), net: val(b.net, p) })),
   };
 }

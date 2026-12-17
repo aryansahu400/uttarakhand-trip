@@ -1,10 +1,8 @@
 "use client";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Download, X } from "lucide-react";
-import { PEOPLE } from "@/lib/people";
 import { CATEGORIES, categoryOf } from "@/lib/categories";
 import { computeBalances, personalLends, toPaise, toRupees, type Transfer } from "@/lib/balances";
-import { NAVEEN_MEMBERS, NAVEEN_PER_PERSON, NAVEEN_PER_PERSON_PAISE, NAVEEN_TOTAL, isNaveenMember, naveenShares } from "@/lib/naveen";
 import { formatDate, formatINR, formatINR0 } from "@/lib/format";
 import { downloadCSV } from "@/lib/csv";
 import {
@@ -33,22 +31,22 @@ import { cn } from "@/lib/utils";
 import type { Expense, Settlement } from "../types";
 import { Chevron, Collapse, ExpenseDetails } from "../expense-details";
 import { Avatar, PersonName } from "../avatar";
-import { C, CumulativeChart, DailySpendChart, Donut, Gauge, MoneyFlow, NetBalanceChart, PersonBarChart } from "./charts";
+import { useTrip } from "../trip";
+import { C, CumulativeChart, DailySpendChart, Donut, MoneyFlow, NetBalanceChart, PersonBarChart } from "./charts";
 
 const TYPE_LABELS: Record<TypeFilter, string> = {
   trip: "Trip expenses",
   personal: "Personal lends",
-  naveen: "Naveen payments",
   all: "Everything",
 };
 /** Shorter option text for the Type select so it never clips in a half-width phone column. */
-const TYPE_OPTIONS: Record<TypeFilter, string> = { trip: "Trip", personal: "Lends", naveen: "Naveen", all: "Everything" };
+const TYPE_OPTIONS: Record<TypeFilter, string> = { trip: "Trip", personal: "Lends", all: "Everything" };
 
 const EXPORTS = [
   ["filtered", "Expenses (current filters)"],
   ["all", "All expenses"],
   ["settlements", "Settlements"],
-  ["balances", "Balances & Naveen summary"],
+  ["balances", "Balances summary"],
 ] as const;
 type ExportKind = (typeof EXPORTS)[number][0];
 
@@ -107,6 +105,7 @@ export function Dashboard({
 }
 
 function DashboardBody({ expenses, settlements }: { expenses: Expense[]; settlements: Settlement[] }) {
+  const { members } = useTrip();
   const [f, setF] = useState<Filters>(EMPTY_FILTERS);
   // A day picked from the Daily spend chart. Kept apart from the From/To range so the chart can keep
   // drawing every day of the range (with the picked one highlighted) while everything else narrows to it.
@@ -121,24 +120,19 @@ function DashboardBody({ expenses, settlements }: { expenses: Expense[]; settlem
   const rangeRows = useMemo(() => applyFilters(expenses, f), [expenses, f]);
   const rows = useMemo(() => (day ? rangeRows.filter((e) => dayKey(e.dateTime) === day) : rangeRows), [rangeRows, day]);
   const daily = useMemo(() => dailySeries(rangeRows), [rangeRows]);
-  const k = useMemo(() => kpis(rows), [rows]);
+  const k = useMemo(() => kpis(rows, members), [rows, members]);
   // Lends are not trip spend: the per-person KPI only ever looks at trip rows.
-  const tripK = useMemo(() => kpis(rows.filter((e) => e.type === "trip")), [rows]);
-  const personShare = useMemo(() => (f.person ? shareOf(rows, f.person) : 0), [rows, f.person]);
-  const byPerson = useMemo(() => paidByPerson(rows), [rows]);
+  const tripK = useMemo(() => kpis(rows.filter((e) => e.type === "trip"), members), [rows, members]);
+  const personShare = useMemo(() => (f.person ? shareOf(rows, f.person, members) : 0), [rows, f.person, members]);
+  const byPerson = useMemo(() => paidByPerson(rows, members), [rows, members]);
   const byCategory = useMemo(() => categoryTotals(rows), [rows]);
   const top = useMemo(() => topExpenses(rows), [rows]);
 
   // Whole-trip widgets (balances only make sense across everything)
-  const status = useMemo(() => settlementStatus(expenses, settlements), [expenses, settlements]);
-  const bal = useMemo(() => computeBalances([...PEOPLE], expenses, settlements), [expenses, settlements]);
+  const status = useMemo(() => settlementStatus(expenses, settlements, members), [expenses, settlements, members]);
+  const bal = useMemo(() => computeBalances([...members], expenses, settlements), [expenses, settlements, members]);
   const lends = useMemo(() => personalLends(expenses), [expenses]);
-  // Naveen's package covers only the seven people on it (not Riya, Rashi or Amisha).
-  const naveen = useMemo(() => naveenShares(NAVEEN_MEMBERS, expenses), [expenses]);
-  const tripAwards = useMemo(() => awards(expenses), [expenses]);
-  const naveenTarget = NAVEEN_TOTAL;
-  const naveenLeft = Math.max(0, naveenTarget - naveen.total);
-  const naveenPct = Math.min(1, naveen.total / naveenTarget);
+  const tripAwards = useMemo(() => awards(expenses, members), [expenses, members]);
   // Never claim 100% while anything is still pending: 99.6% would otherwise round up, and pct alone can't be
   // trusted to agree with the transfer list in edge cases. The bar follows the same rule as the number.
   const stillPending = status.transfers.length > 0 || status.pending > 0.005;
@@ -172,7 +166,7 @@ function DashboardBody({ expenses, settlements }: { expenses: Expense[]; settlem
       ? { label: f.person ? `${f.person}'s share` : "Average per person", value: "–", sub: "Lends aren't split" }
       : f.person
         ? { label: `${f.person}'s share`, value: formatINR0(personShare), sub: "Their split of the trip expenses shown" }
-        : { label: "Average per person", value: formatINR0(tripK.share), sub: `Trip total ÷ ${PEOPLE.length}` };
+        : { label: "Average per person", value: formatINR0(tripK.share), sub: `Trip total ÷ ${members.length}` };
 
   function exportCSV(kind: ExportKind) {
     const stamp = dayKey(new Date());
@@ -181,24 +175,18 @@ function DashboardBody({ expenses, settlements }: { expenses: Expense[]; settlem
     if (kind === "balances")
       return downloadCSV(
         `balances-${stamp}.csv`,
-        ["Person", "Paid (trip)", "Share (trip)", "Lent personally", "Borrowed personally", "Settlements paid", "Settlements received", "Net (+ gets back / - owes)", "Naveen paid", "Naveen remaining"],
+        ["Person", "Paid (trip)", "Share (trip)", "Lent personally", "Borrowed personally", "Settlements paid", "Settlements received", "Net (+ gets back / - owes)"],
         // Every money cell goes through paise so the file holds exact 2-decimal values.
-        PEOPLE.map((p) => {
-          const naveenPaidP = toPaise(naveen.paid[p] ?? 0);
-          const onPackage = isNaveenMember(p);
-          return [
-            p, csvMoney(bal.spent[p]), csvMoney(bal.share[p]), csvMoney(bal.lent[p]), csvMoney(bal.borrowed[p]),
-            csvMoney(bal.settledPaid[p]), csvMoney(bal.settledReceived[p]),
-            csvMoney(status.net[p]),
-            // Blank for people who aren't on Naveen's package: nothing paid, nothing owed to him.
-            onPackage ? toRupees(naveenPaidP) : "", onPackage ? toRupees(Math.max(0, NAVEEN_PER_PERSON_PAISE - naveenPaidP)) : "",
-          ];
-        })
+        members.map((p) => [
+          p, csvMoney(bal.spent[p]), csvMoney(bal.share[p]), csvMoney(bal.lent[p]), csvMoney(bal.borrowed[p]),
+          csvMoney(bal.settledPaid[p]), csvMoney(bal.settledReceived[p]),
+          csvMoney(status.net[p]),
+        ])
       );
     const list = kind === "filtered" ? rows : expenses;
     downloadCSV(
       `expenses-${kind}-${stamp}.csv`,
-      ["Date", "Description", "Amount", "Category", "Type", "Paid by", "Split among / Borrowed by", "Naveen"],
+      ["Date", "Description", "Amount", "Category", "Type", "Paid by", "Split among / Borrowed by"],
       list.map((e) => [
         formatDate(e.dateTime),
         e.description,
@@ -207,7 +195,6 @@ function DashboardBody({ expenses, settlements }: { expenses: Expense[]; settlem
         e.type === "trip" ? "Trip" : "Personal lend",
         e.paidBy,
         e.type === "personal" ? e.owedTo : e.splitAmong.join(" / "),
-        e.naveenPayment ?? "",
       ])
     );
   }
@@ -226,7 +213,7 @@ function DashboardBody({ expenses, settlements }: { expenses: Expense[]; settlem
             <Field label="Person">
               <Select value={f.person} onChange={(e) => set({ person: e.target.value })}>
                 <option value="">All people</option>
-                {PEOPLE.map((p) => <option key={p}>{p}</option>)}
+                {members.map((p) => <option key={p}>{p}</option>)}
               </Select>
             </Field>
             <Field label="Type">
@@ -274,7 +261,7 @@ function DashboardBody({ expenses, settlements }: { expenses: Expense[]; settlem
       </Card>
 
       {/* ---------- KPI cards ---------- */}
-      <div className="grid grid-cols-2 gap-4 sm:gap-6 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-4 sm:gap-6 lg:grid-cols-3">
         <Kpi label={totalKpi.label} value={formatINR0(k.total)} sub={totalKpi.sub} />
         <Kpi label={shareKpi.label} value={shareKpi.value} sub={shareKpi.sub} />
         <Kpi label="Average per day" value={formatINR0(k.avgDaily)} sub={`${plural(k.days, "day")} with spend`} />
@@ -285,8 +272,6 @@ function DashboardBody({ expenses, settlements }: { expenses: Expense[]; settlem
         />
         <Kpi label="Settled so far" value={`${settledPct}%`} sub={`${formatINR0(status.settled)} paid back`} whole progress={settledProgress} />
         <Kpi label="Left to settle" value={formatINR0(status.pending)} sub={plural(status.transfers.length, "transfer")} whole />
-        <Kpi label="Paid to Naveen" value={formatINR0(naveen.total)} sub={`of ${formatINR0(naveenTarget)}`} whole progress={naveenPct} />
-        <Kpi label="Naveen remaining" value={formatINR0(naveenLeft)} sub={`${Math.floor(naveenPct * 100)}% complete`} whole />
       </div>
 
       {/* ---------- Spend over time + category ---------- */}
@@ -317,48 +302,12 @@ function DashboardBody({ expenses, settlements }: { expenses: Expense[]; settlem
       {/* ---------- Balances ---------- */}
       <div className="grid gap-4 sm:gap-6 lg:grid-cols-2">
         <Panel title="Net balance" sub="Trip share + personal lends, after settlements · blue gets back, red owes" whole>
-          <NetBalanceChart data={PEOPLE.map((p) => ({ person: p, net: clean(status.net[p]) }))} />
+          <NetBalanceChart data={members.map((p) => ({ person: p, net: clean(status.net[p]) }))} />
         </Panel>
         <Panel title="Money flow" sub="Pending transfers to settle up (trip + lends)" whole>
           <MoneyFlow transfers={status.transfers} />
         </Panel>
       </div>
-
-      {/* ---------- Naveen ---------- */}
-      <Panel title="Naveen (travel agency)" sub={`${formatINR(NAVEEN_PER_PERSON)} per person · ${formatINR(naveenTarget)} total`} whole>
-        {/* Gauge + donut side by side, per-person bars below: a third of the ~870px page would truncate the legend. */}
-        {/* grid-cols-1 is minmax(0,1fr) and children are min-w-0, so at 320px the widest legend row
-            truncates inside the card instead of widening the track past the card border. */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-6 [&>*]:min-w-0">
-          <div className="flex flex-col items-center justify-center">
-            <Gauge value={naveen.total} max={naveenTarget} label={`${formatINR0(naveen.total)} paid`} />
-            <p className="mt-2 text-xs text-muted-foreground">{formatINR(naveenLeft)} remaining</p>
-          </div>
-          <Donut
-            data={[
-              { key: "direct", label: "Direct (to him)", amount: naveen.direct, color: C.blue },
-              { key: "indirect", label: "Indirect (hotel, fuel…)", amount: naveen.indirect, color: C.orange },
-            ]}
-            stacked
-            centerLabel="Paid"
-            centerValue={formatINR0(naveen.total)}
-          />
-          <div className="space-y-2 sm:col-span-2">
-            {NAVEEN_MEMBERS.map((p) => (
-              <div key={p} className="grid grid-cols-[4.5rem_minmax(0,1fr)_auto] items-center gap-2 text-sm min-[360px]:gap-3">
-                <span className="truncate">{p}</span>
-                <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                  <div className="h-full rounded-full" style={{ width: `${Math.min(100, (naveen.paid[p] / NAVEEN_PER_PERSON) * 100)}%`, background: C.blue }} />
-                </div>
-                <span className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">
-                  <span className="text-foreground">{formatINR(naveen.paid[p])}</span>
-                  <span className="hidden min-[360px]:inline"> / 21K</span>
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      </Panel>
 
       {/* ---------- Person view ---------- */}
       <PersonView expenses={expenses} settlements={settlements} initial={f.person} />
@@ -400,7 +349,7 @@ function DashboardBody({ expenses, settlements }: { expenses: Expense[]; settlem
       <Panel title="Balances table" sub="Net = Paid − Share + Lends + Settled · Settled = settlements paid − received" whole flush>
         {/* Phones: one compact card per person, Net beside the name so it is never off-screen. */}
         <ul className="divide-y border-t md:hidden">
-          {PEOPLE.map((p) => (
+          {members.map((p) => (
             <li key={p} className="px-5 py-3 text-sm">
               <div className="flex items-center justify-between gap-3">
                 <PersonName name={p} size={22} />
@@ -429,7 +378,7 @@ function DashboardBody({ expenses, settlements }: { expenses: Expense[]; settlem
               </TR>
             </THead>
             <TBody>
-              {PEOPLE.map((p) => (
+              {members.map((p) => (
                 <TR key={p}>
                   <TD className="pl-5 font-medium"><PersonName name={p} size={22} /></TD>
                   <TD className="whitespace-nowrap text-right tabular-nums">{formatINR(bal.spent[p])}</TD>
@@ -755,9 +704,10 @@ function TransferList({ title, sub, items, empty }: { title: string; sub?: strin
 }
 
 function PersonView({ expenses, settlements, initial }: { expenses: Expense[]; settlements: Settlement[]; initial: string }) {
-  const [person, setPerson] = useState<string>(initial || PEOPLE[0]);
+  const { members } = useTrip();
+  const [person, setPerson] = useState<string>(initial || members[0]);
   useEffect(() => { if (initial) setPerson(initial); }, [initial]);
-  const s = useMemo(() => personStatement(person, expenses, settlements), [person, expenses, settlements]);
+  const s = useMemo(() => personStatement(person, expenses, settlements, members), [person, expenses, settlements, members]);
   const net = clean(s.net);
 
   const Line = ({ label, value, strong }: { label: string; value: string; strong?: boolean }) => (
@@ -785,7 +735,7 @@ function PersonView({ expenses, settlements, initial }: { expenses: Expense[]; s
           </div>
         </div>
         <Select value={person} onChange={(e) => setPerson(e.target.value)} className="w-full sm:w-36" aria-label="Person">
-          {PEOPLE.map((p) => <option key={p}>{p}</option>)}
+          {members.map((p) => <option key={p}>{p}</option>)}
         </Select>
       </CardHeader>
       <CardContent className="grid gap-6 md:grid-cols-3">
@@ -811,21 +761,8 @@ function PersonView({ expenses, settlements, initial }: { expenses: Expense[]; s
           )}
         </div>
         <div>
-          <div className="mb-1 text-xs font-medium text-muted-foreground">Naveen</div>
-          {isNaveenMember(person) ? (
-            <>
-              <div className="flex items-baseline justify-between text-sm">
-                <span className="tabular-nums">{formatINR(s.naveenPaid)}</span>
-                <span className="text-xs text-muted-foreground">of {formatINR(NAVEEN_PER_PERSON)}</span>
-              </div>
-              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted">
-                <div className="h-full rounded-full" style={{ width: `${Math.min(100, (s.naveenPaid / NAVEEN_PER_PERSON) * 100)}%`, background: C.blue }} />
-              </div>
-            </>
-          ) : (
-            <p className="text-sm text-muted-foreground">Not on Naveen&apos;s package</p>
-          )}
-          <p className="mt-4 text-sm text-muted-foreground">
+          <div className="mb-1 text-xs font-medium text-muted-foreground">Activity</div>
+          <p className="text-sm text-muted-foreground">
             Involved in <span className="font-medium text-foreground">{s.expenseCount}</span> expense{s.expenseCount === 1 ? "" : "s"}.
           </p>
         </div>
