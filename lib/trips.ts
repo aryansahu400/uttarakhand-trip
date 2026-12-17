@@ -18,8 +18,8 @@ export type Trip = {
  * Someone on more than one trip (Aryan) picks a trip when they open the app.
  */
 export const TRIPS: readonly Trip[] = [
-  { id: "t1", name: "Uttarakhand trip", when: "18 December", members: ["Aryan", "Krish", "Tejas", "Anshul", "Shlok", "Sarthak", "Krishnam"] },
-  { id: "t2", name: null, when: null, members: ["Aryan", "Riya", "Rashi", "Amisha"] },
+  { id: "t1", name: "Himachal Trip", when: null, members: ["Aryan", "Krish", "Tejas", "Anshul", "Shlok", "Sarthak", "Krishnam"] },
+  { id: "t2", name: "Uttarakhand Trip", when: null, members: ["Aryan", "Riya", "Rashi", "Amisha"] },
 ];
 
 export const tripById = (id: unknown): Trip | undefined => TRIPS.find((t) => t.id === id);

@@ -67,8 +67,11 @@ const expense = (over: Record<string, unknown> = {}) => ({
 
   eq(companionsOf("Riya"), ["Aryan", "Riya", "Rashi", "Amisha"], "Riya only sees the people on her trip");
   eq(companionsOf("Aryan").length, PEOPLE.length, "Aryan sees everyone");
-  eq([tripTitle(T1, "Aryan"), tripTitle(T2, "Aryan"), tripTitle(T2, "Riya")], ["Uttarakhand trip", "Trip with Riya, Rashi & Amisha", "Trip with Aryan, Rashi & Amisha"], "trip titles");
-  eq(tripInfo(T2, "Rashi"), { id: "t2", title: "Trip with Aryan, Riya & Amisha", when: null, members: ["Aryan", "Riya", "Rashi", "Amisha"] }, "tripInfo");
+  eq([tripTitle(T1, "Aryan"), tripTitle(T2, "Aryan"), tripTitle(T2, "Riya")], ["Himachal Trip", "Uttarakhand Trip", "Uttarakhand Trip"], "trip titles");
+  eq(tripInfo(T2, "Rashi"), { id: "t2", title: "Uttarakhand Trip", when: null, members: ["Aryan", "Riya", "Rashi", "Amisha"] }, "tripInfo");
+  // A trip with no name is titled by who else is on it, for whoever is looking.
+  const unnamed = { ...T2, name: null };
+  eq([tripTitle(unnamed, "Aryan"), tripTitle(unnamed, "Riya")], ["Trip with Riya, Rashi & Amisha", "Trip with Aryan, Rashi & Amisha"], "unnamed trip titles");
 
   // Each trip's forms only accept its own people.
   const body = { description: "Dinner", amount: 3000, dateTime: "2026-12-18T15:00:00.000Z", type: "trip" };
